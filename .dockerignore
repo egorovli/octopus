@@ -1,0 +1,9 @@
+.git
+.env
+data
+docs
+*.csv
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+octopus

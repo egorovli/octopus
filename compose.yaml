@@ -1,0 +1,28 @@
+services:
+  collector:
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-dev}
+    image: octopus-occupancy-collector:local
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    environment:
+      OCTOPUS_API_URL: ${OCTOPUS_API_URL:-https://api.octopus.suchylas.pl:8443/BxNetRest/rest/people/license/amount}
+      POLL_INTERVAL: ${POLL_INTERVAL:-5m}
+      DATABASE_PATH: /data/octopus.sqlite
+      HTTP_TIMEOUT: ${HTTP_TIMEOUT:-5s}
+      USER_AGENT: ${USER_AGENT:-octopus-occupancy-collector/dev (private use)}
+      TARGET_LOCATION: ${TARGET_LOCATION:-GOS Suchy Las}
+      TARGET_SERVICE_GROUP: ${TARGET_SERVICE_GROUP:-BASEN}
+    volumes:
+      - octopus-data:/data
+
+volumes:
+  octopus-data:

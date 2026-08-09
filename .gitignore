@@ -1,0 +1,7 @@
+.env
+/data/
+/octopus
+*.csv
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
