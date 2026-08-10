@@ -209,3 +209,77 @@ Suggested configuration surface:
 - `USER_AGENT` with a contact address
 
 The first implementation boundary should be the collector, migrations, health check, structured logs, and a documented SQLite query/export path. A graphing UI can be a second step after several weeks of real data reveal the actual group names, gaps, and useful aggregations.
+
+## Addendum — frontend parser reverse engineering (2026-08-10)
+
+Captured **2026-08-10 00:13–00:15 CEST (Europe/Warsaw)** from the live [homepage](https://octopus.suchylas.pl/), its first-party [WordPress page resource](https://octopus.suchylas.pl/wp-json/wp/v2/pages/8754), and the read-only [occupancy endpoint](https://api.octopus.suchylas.pl:8443/BxNetRest/rest/people/license/amount). No production mutation was attempted.
+
+### Exact source location
+
+The occupancy client is **not an external bundle, module, or WordPress AJAX action**. It is one classic inline `<script>` embedded in the homepage's Elementor HTML widget:
+
+- WordPress page ID: `8754` (`slug: home`, `status: publish`)
+- Elementor widget: `data-id="b5792a2"`
+- widget type: `html.default`
+- function: top-level `async function fetchData()`
+- script attributes: no `src` and no `type="module"`
+
+The live HTML contained exactly one `fetchData` definition, one occupancy-endpoint URL, and one `setInterval(fetchData, 60000)` call during this capture. The WordPress resource reported `modified: 2026-08-06T10:36:06`; it publishes the same widget markup and is the most focused first-party reference for the current source.
+
+The rendered target is a single `<span class="liczba" id="pool-count">` whose source value starts as `Ładowanie...`. The script appears after that element, calls `fetchData()` immediately, and then registers the 60-second interval without awaiting the first call.
+
+### Exact parsing algorithm
+
+The parser requires a top-level value with `.forEach`, which for ordinary JSON means an array. For each entry it uses strict, case-sensitive equality on `location.name`; only `GOS Suchy Las` enters the nested loop. It then requires `location.serviceGroups.forEach` and strictly matches `BASEN`. The operative assignments are:
+
+```js
+location.name === 'GOS Suchy Las'
+serviceGroup.serviceGroup === 'BASEN'
+poolCount = serviceGroup.peopleCount
+```
+
+There is no summing, counting, normalization, trimming, case folding, numeric conversion, range check, or early exit. `poolCount` starts as the string `0`; every matching record overwrites it, so the **last matching `BASEN` in traversal order wins**, including across duplicate matching locations. The stale source comment mentions a `SKALAR` object, but the executable code matches `GOS Suchy Las`.
+
+After both loops finish, the value is assigned directly to `#pool-count.textContent`. A numeric `peopleCount` therefore renders as its decimal text and a string passes through as text. A missing or `null` final `peopleCount` produces empty text in the DOM. Any other JSON type is accepted and stringified by the DOM rather than rejected.
+
+`SAUNA` and every other group are ignored by this frontend. A non-empty payload that contains only `SAUNA` still renders `0`; this says nothing about whether the API exposes sauna during opening hours.
+
+### Controlled fixture results
+
+The exact nested-loop logic was run locally against synthetic fixtures; the production endpoint remained read-only.
+
+| Fixture | Rendered/result | Consequence |
+|---|---:|---|
+| One exact `BASEN` with numeric `peopleCount: 37` | `37` | Representative non-empty payload works; number is passed through. |
+| `SAUNA: 9`, then exact `BASEN: 41` | `41` | No cross-group aggregation; sauna is ignored. |
+| Two exact `BASEN` groups with `11`, then `22` | `22` | Last match wins; values are not summed. |
+| Two matching locations with pool counts `10`, then `20` | `20` | Last match also wins across locations. |
+| Group `Basen` or location `GOS Suchy Las ` | `0` | Matching is exact, case-sensitive, and whitespace-sensitive. |
+| Matching location with empty `serviceGroups` | `0` | Missing group is silently collapsed to zero. |
+| Valid `BASEN: 7`, then a matching group with no `peopleCount` | empty text | A later missing value overwrites an earlier valid value. |
+| Matching location with no `serviceGroups` | caught `TypeError` | Whole refresh becomes `Błąd ładowania`. |
+| Non-matching object with no `serviceGroups` | `0` | Nested shape is not inspected unless the location name matches. |
+
+These fixtures establish frontend behavior, not a claim that production emits every tested shape.
+
+### Success, empty, and error behavior
+
+- `[]`, no matching location, no matching group, or an empty group array are treated as successful responses and render `0`.
+- A true numeric zero also renders `0`, so the UI cannot distinguish it from an absent location/group.
+- A malformed top-level object, `null` array entry, malformed matching location, or malformed group entry throws during traversal and is caught.
+- Fetch rejection, non-2xx response, JSON parse failure, and traversal failure all converge on one behavior: log `Fetch error:` and replace the visible count with `Błąd ładowania`.
+- Non-2xx response bodies are not parsed because the `response.ok` check throws first.
+- A malformed record encountered after a valid record still fails the whole refresh because the DOM write occurs only after traversal completes.
+- The prior good value is not retained on failure; the error label replaces it. There is no timestamp or stale marker.
+- The initial call and interval callbacks ignore the returned promises. Most failures are handled internally, but if the target DOM element itself were absent, the catch block's second write would also fail and leave a rejected promise.
+- The interval is not serialized. Slow calls can overlap, and responses can update the same span in completion order rather than request order.
+
+### Live-data limit remains
+
+The fresh API response at **2026-08-10 00:14 CEST** was still:
+
+```json
+[{"name":"GOS Suchy Las","serviceGroups":[]}]
+```
+
+No real non-empty production payload has yet been observed. Consequently, the actual production type and range of `peopleCount`, duplicate policy upstream, and the presence or exact name of a sauna group remain open questions. The synthetic `37` fixture proves what the frontend would do with the expected shape; it does not prove that this exact shape was emitted live.
