@@ -12,17 +12,17 @@ import (
 )
 
 type ObservationReader interface {
-	ReadObservations(context.Context, string, string) ([]store.Observation, error)
+	ReadPollObservations(context.Context, string) ([]store.PollObservation, error)
 	CheckReadable(context.Context) error
 }
 
 type Service struct {
-	reader        ObservationReader
-	locationName  string
-	serviceGroup  string
-	pollInterval  time.Duration
-	localLocation *time.Location
-	now           func() time.Time
+	reader              ObservationReader
+	locationName        string
+	primaryServiceGroup string
+	pollInterval        time.Duration
+	localLocation       *time.Location
+	now                 func() time.Time
 }
 
 type ServiceOptions struct {
@@ -33,13 +33,18 @@ type ServiceOptions struct {
 }
 
 type dayData struct {
-	date          time.Time
-	observations  []store.Observation
-	pollSlots     map[int]struct{}
+	date         time.Time
+	polls        []store.PollObservation
+	pollSlots    map[int]struct{}
+	groups       map[string]*groupDayData
+	pollCoverage float64
+	complete     bool
+}
+
+type groupDayData struct {
+	bucketValues  map[int][]float64
 	bucketMedians map[int]float64
 	meanPeople    *float64
-	pollCoverage  float64
-	complete      bool
 }
 
 var validCohorts = map[string]time.Weekday{
@@ -57,7 +62,7 @@ func NewService(reader ObservationReader, options ServiceOptions) (*Service, err
 		return nil, fmt.Errorf("observation reader is required")
 	}
 	if strings.TrimSpace(options.LocationName) == "" || strings.TrimSpace(options.ServiceGroup) == "" {
-		return nil, fmt.Errorf("location and service group are required")
+		return nil, fmt.Errorf("location and primary service group are required")
 	}
 	if options.PollInterval <= 0 {
 		return nil, fmt.Errorf("poll interval must be positive")
@@ -71,12 +76,12 @@ func NewService(reader ObservationReader, options ServiceOptions) (*Service, err
 		now = time.Now
 	}
 	return &Service{
-		reader:        reader,
-		locationName:  options.LocationName,
-		serviceGroup:  options.ServiceGroup,
-		pollInterval:  options.PollInterval,
-		localLocation: localLocation,
-		now:           now,
+		reader:              reader,
+		locationName:        options.LocationName,
+		primaryServiceGroup: options.ServiceGroup,
+		pollInterval:        options.PollInterval,
+		localLocation:       localLocation,
+		now:                 now,
 	}, nil
 }
 
@@ -89,56 +94,89 @@ func (s *Service) View(ctx context.Context, query Query) (ViewModel, error) {
 	if err != nil {
 		return ViewModel{}, err
 	}
-	observations, err := s.reader.ReadObservations(ctx, s.locationName, s.serviceGroup)
+	polls, err := s.reader.ReadPollObservations(ctx, s.locationName)
 	if err != nil {
 		return ViewModel{}, fmt.Errorf("read dashboard observations: %w", err)
 	}
 
+	serviceGroupIDs := discoveredServiceGroups(polls, s.primaryServiceGroup)
+	selectedGroups, err := resolveServiceGroups(requested, serviceGroupIDs)
+	if err != nil {
+		return ViewModel{}, err
+	}
 	now := s.now().UTC()
 	today := localMidnight(now.In(s.localLocation), s.localLocation)
-	days := s.buildDays(observations, today)
+	days := s.buildDays(polls, today)
 	observedDates := sortedObservedDates(days)
 	selection, selectedDate, err := s.resolveSelection(requested, observedDates, days, today)
 	if err != nil {
 		return ViewModel{}, err
 	}
+	selection.ServiceGroups = selectedGroups
+	selection.ShowSum = requested.showSum && len(selectedGroups) >= 2
 
-	calendarScaleMaximum := calendarScaleMaximum(days)
 	view := ViewModel{
 		TimeZone:            TimeZoneName,
 		GeneratedAtUTC:      now,
 		PollIntervalSeconds: s.pollInterval.Seconds(),
-		Current:             s.currentOccupancy(observations, now),
 		Available:           availableRange(observedDates),
 		Selection:           selection,
-		Aggregate:           []AggregatePoint{},
+		ServiceGroups:       []ServiceGroupView{},
 		Calendar:            []CalendarDay{},
-		SelectedDay:         []SelectedDayPoint{},
+		SelectedDay:         []ServiceGroupSelectedDay{},
 		Chart:               ChartDomain{StartMinute: 0, EndMinute: 24 * 60, YMaximum: 10},
-		CalendarScale:       CalendarScale{MaximumMeanPeople: calendarScaleMaximum},
+	}
+	for _, group := range serviceGroupIDs {
+		view.ServiceGroups = append(view.ServiceGroups, ServiceGroupView{
+			ID:                    group,
+			Current:               s.currentOccupancy(polls, []string{group}, now),
+			Aggregate:             []AggregatePoint{},
+			CalendarMaximumPeople: calendarMaximum(days, group),
+		})
 	}
 	if selectedDate.IsZero() {
 		return view, nil
 	}
 
-	view.Aggregate, view.CohortDayCount = aggregateProfile(days, selectedDate, selection.Cohort)
-	view.Calendar = s.calendarDays(days, selection, today, calendarScaleMaximum)
-	view.SelectedDay = s.selectedDay(days[selection.SelectedDate])
-	view.Chart = chartDomain(view.Aggregate, view.SelectedDay)
+	for index := range view.ServiceGroups {
+		profile, cohortDays := aggregateProfile(days, selectedDate, selection.Cohort, []string{view.ServiceGroups[index].ID})
+		view.ServiceGroups[index].Aggregate = profile
+		view.ServiceGroups[index].CohortDayCount = cohortDays
+	}
+	view.Calendar = s.calendarDays(days, selection, today, serviceGroupIDs)
+	view.SelectedDay = s.selectedDay(days[selection.SelectedDate], serviceGroupIDs)
+	if len(selectedGroups) >= 2 {
+		aggregate, cohortDays := aggregateProfile(days, selectedDate, selection.Cohort, selectedGroups)
+		view.Sum = &CombinedSeries{
+			ServiceGroups:  append([]string(nil), selectedGroups...),
+			Current:        s.currentOccupancy(polls, selectedGroups, now),
+			CohortDayCount: cohortDays,
+			Aggregate:      aggregate,
+			SelectedDay:    s.combinedSelectedDay(days[selection.SelectedDate], selectedGroups),
+		}
+	}
+	view.Chart = chartDomain(view.ServiceGroups, view.SelectedDay, selectedGroups, view.Sum, selection.ShowSum)
 	return view, nil
 }
 
 type validatedQuery struct {
-	month          *time.Time
-	cohort         string
-	selectedDate   *time.Time
-	explicitMonth  bool
-	explicitCohort bool
-	explicitDate   bool
+	month                 *time.Time
+	cohort                string
+	selectedDate          *time.Time
+	serviceGroups         []string
+	serviceGroupsProvided bool
+	showSum               bool
+	explicitMonth         bool
+	explicitCohort        bool
+	explicitDate          bool
 }
 
 func (s *Service) validateQuery(query Query) (validatedQuery, error) {
-	result := validatedQuery{}
+	result := validatedQuery{
+		serviceGroups:         append([]string(nil), query.ServiceGroups...),
+		serviceGroupsProvided: query.ServiceGroupsProvided,
+		showSum:               query.ShowSum,
+	}
 	if query.Month != "" {
 		month, err := time.ParseInLocation("2006-01", query.Month, s.localLocation)
 		if err != nil || month.Format("2006-01") != query.Month {
@@ -173,55 +211,119 @@ func (s *Service) validateQuery(query Query) (validatedQuery, error) {
 	return result, nil
 }
 
-func (s *Service) buildDays(observations []store.Observation, today time.Time) map[string]*dayData {
+func resolveServiceGroups(query validatedQuery, available []string) ([]string, error) {
+	if !query.serviceGroupsProvided {
+		return append([]string(nil), available...), nil
+	}
+	requested := make(map[string]struct{}, len(query.serviceGroups))
+	availableSet := make(map[string]struct{}, len(available))
+	for _, group := range available {
+		availableSet[group] = struct{}{}
+	}
+	for _, group := range query.serviceGroups {
+		if group == "" {
+			return nil, &ValidationError{Message: "service group must not be empty"}
+		}
+		if _, ok := availableSet[group]; !ok {
+			return nil, &ValidationError{Message: "unknown service group"}
+		}
+		requested[group] = struct{}{}
+	}
+	selected := make([]string, 0, len(requested))
+	for _, group := range available {
+		if _, ok := requested[group]; ok {
+			selected = append(selected, group)
+		}
+	}
+	return selected, nil
+}
+
+func discoveredServiceGroups(polls []store.PollObservation, primary string) []string {
+	seen := make(map[string]struct{})
+	for _, poll := range polls {
+		for group := range poll.Counts {
+			seen[group] = struct{}{}
+		}
+	}
+	groups := make([]string, 0, len(seen))
+	for group := range seen {
+		groups = append(groups, group)
+	}
+	preferred := make(map[string]int)
+	for _, group := range []string{primary, "BASEN", "SAUNA"} {
+		if _, exists := preferred[group]; !exists {
+			preferred[group] = len(preferred)
+		}
+	}
+	sort.Slice(groups, func(left, right int) bool {
+		leftRank, leftPreferred := preferred[groups[left]]
+		rightRank, rightPreferred := preferred[groups[right]]
+		if leftPreferred != rightPreferred {
+			return leftPreferred
+		}
+		if leftPreferred && leftRank != rightRank {
+			return leftRank < rightRank
+		}
+		return groups[left] < groups[right]
+	})
+	return groups
+}
+
+func (s *Service) buildDays(polls []store.PollObservation, today time.Time) map[string]*dayData {
 	days := make(map[string]*dayData)
-	for _, observation := range observations {
-		local := observation.ObservedAt.In(s.localLocation)
+	for _, poll := range polls {
+		local := poll.ObservedAt.In(s.localLocation)
 		date := localMidnight(local, s.localLocation)
 		key := date.Format("2006-01-02")
 		day := days[key]
 		if day == nil {
 			day = &dayData{
-				date:          date,
-				pollSlots:     make(map[int]struct{}),
-				bucketMedians: make(map[int]float64),
+				date:      date,
+				pollSlots: make(map[int]struct{}),
+				groups:    make(map[string]*groupDayData),
 			}
 			days[key] = day
 		}
-		day.observations = append(day.observations, observation)
+		day.polls = append(day.polls, poll)
 		expectedPolls := expectedPollCount(date, s.pollInterval)
-		slot := int(observation.ObservedAt.Sub(date) / s.pollInterval)
+		slot := int(poll.ObservedAt.Sub(date) / s.pollInterval)
 		if slot >= 0 && slot < expectedPolls {
 			day.pollSlots[slot] = struct{}{}
+		}
+		minute := local.Hour()*60 + local.Minute()
+		bucket := minute / BucketMinutes * BucketMinutes
+		for group, count := range poll.Counts {
+			groupDay := day.groups[group]
+			if groupDay == nil {
+				groupDay = &groupDayData{
+					bucketValues:  make(map[int][]float64),
+					bucketMedians: make(map[int]float64),
+				}
+				day.groups[group] = groupDay
+			}
+			groupDay.bucketValues[bucket] = append(groupDay.bucketValues[bucket], float64(count))
 		}
 	}
 
 	for _, day := range days {
-		bucketValues := make(map[int][]float64)
-		for _, observation := range day.observations {
-			if observation.PeopleCount == nil {
-				continue
+		for _, groupDay := range day.groups {
+			var dailyValues []float64
+			for bucket, values := range groupDay.bucketValues {
+				median := quantile(values, 0.5)
+				groupDay.bucketMedians[bucket] = median
+				dailyValues = append(dailyValues, median)
 			}
-			local := observation.ObservedAt.In(s.localLocation)
-			minute := local.Hour()*60 + local.Minute()
-			bucket := minute / BucketMinutes * BucketMinutes
-			bucketValues[bucket] = append(bucketValues[bucket], float64(*observation.PeopleCount))
-		}
-		var dailyValues []float64
-		for bucket, values := range bucketValues {
-			median := quantile(values, 0.5)
-			day.bucketMedians[bucket] = median
-			dailyValues = append(dailyValues, median)
-		}
-		if len(dailyValues) > 0 {
-			mean := arithmeticMean(dailyValues)
-			day.meanPeople = &mean
+			if len(dailyValues) > 0 {
+				mean := arithmeticMean(dailyValues)
+				groupDay.meanPeople = &mean
+			}
+			groupDay.bucketValues = nil
 		}
 		expectedPolls := expectedPollCount(day.date, s.pollInterval)
 		if expectedPolls > 0 {
 			day.pollCoverage = math.Min(1, float64(len(day.pollSlots))/float64(expectedPolls))
 		}
-		day.complete = day.date.Before(today) && day.meanPeople != nil && day.pollCoverage >= CompletenessTarget
+		day.complete = day.date.Before(today) && dayHasData(day) && day.pollCoverage >= CompletenessTarget
 	}
 	return days
 }
@@ -250,7 +352,7 @@ func (s *Service) resolveSelection(
 	if query.selectedDate != nil {
 		key := query.selectedDate.Format("2006-01-02")
 		day := days[key]
-		if day == nil || day.meanPeople == nil {
+		if !dayHasData(day) {
 			return Selection{}, time.Time{}, &ValidationError{Message: "selected_date has no occupancy data"}
 		}
 		if query.selectedDate.After(today) {
@@ -291,17 +393,26 @@ func (s *Service) resolveSelection(
 	return selection, candidate, nil
 }
 
-func (s *Service) currentOccupancy(observations []store.Observation, now time.Time) CurrentOccupancy {
+func (s *Service) currentOccupancy(polls []store.PollObservation, groups []string, now time.Time) CurrentOccupancy {
 	current := CurrentOccupancy{Freshness: "unavailable"}
-	for index := len(observations) - 1; index >= 0; index-- {
-		observation := observations[index]
-		if observation.PeopleCount == nil {
+	for index := len(polls) - 1; index >= 0; index-- {
+		poll := polls[index]
+		var total int64
+		complete := true
+		for _, group := range groups {
+			count, ok := poll.Counts[group]
+			if !ok {
+				complete = false
+				break
+			}
+			total += count
+		}
+		if !complete || len(groups) == 0 {
 			continue
 		}
-		value := *observation.PeopleCount
-		observedAt := observation.ObservedAt.UTC()
+		observedAt := poll.ObservedAt.UTC()
 		age := now.Sub(observedAt).Seconds()
-		current.PeopleCount = &value
+		current.PeopleCount = &total
 		current.ObservedAtUTC = &observedAt
 		current.AgeSeconds = &age
 		current.Freshness = "fresh"
@@ -313,31 +424,34 @@ func (s *Service) currentOccupancy(observations []store.Observation, now time.Ti
 	return current
 }
 
-func aggregateProfile(days map[string]*dayData, selectedDate time.Time, cohort string) ([]AggregatePoint, int) {
+func aggregateProfile(days map[string]*dayData, selectedDate time.Time, cohort string, groups []string) ([]AggregatePoint, int) {
 	start := selectedDate.AddDate(0, 0, -ComparisonDays)
 	bucketValues := make(map[int][]float64)
 	cohortDays := 0
 	for _, day := range days {
-		if day.date.Before(start) || !day.date.Before(selectedDate) || !cohortMatches(cohort, day.date.Weekday()) || day.meanPeople == nil {
+		if day.date.Before(start) || !day.date.Before(selectedDate) || !cohortMatches(cohort, day.date.Weekday()) {
 			continue
 		}
-		cohortDays++
-		for bucket, value := range day.bucketMedians {
+		contributed := false
+		for bucket := 0; bucket < 24*60; bucket += BucketMinutes {
+			value, ok := bucketSum(day, groups, bucket)
+			if !ok {
+				continue
+			}
 			bucketValues[bucket] = append(bucketValues[bucket], value)
+			contributed = true
+		}
+		if contributed {
+			cohortDays++
 		}
 	}
-	buckets := make([]int, 0, len(bucketValues))
-	for bucket := range bucketValues {
-		buckets = append(buckets, bucket)
-	}
-	sort.Ints(buckets)
-	points := make([]AggregatePoint, 0, len(buckets))
-	for _, bucket := range buckets {
+	points := make([]AggregatePoint, 0, 24*60/BucketMinutes)
+	for bucket := 0; bucket < 24*60; bucket += BucketMinutes {
 		values := bucketValues[bucket]
-		point := AggregatePoint{
-			MinuteOfDay:      bucket,
-			Median:           quantile(values, 0.5),
-			ContributingDays: len(values),
+		point := AggregatePoint{MinuteOfDay: bucket, ContributingDays: len(values)}
+		if len(values) > 0 {
+			median := quantile(values, 0.5)
+			point.Median = &median
 		}
 		if len(values) >= 3 {
 			p10 := quantile(values, 0.1)
@@ -351,12 +465,26 @@ func aggregateProfile(days map[string]*dayData, selectedDate time.Time, cohort s
 	return points, cohortDays
 }
 
-func (s *Service) calendarDays(
-	days map[string]*dayData,
-	selection Selection,
-	today time.Time,
-	scaleMaximum *float64,
-) []CalendarDay {
+func bucketSum(day *dayData, groups []string, bucket int) (float64, bool) {
+	if day == nil || len(groups) == 0 {
+		return 0, false
+	}
+	var total float64
+	for _, group := range groups {
+		groupDay := day.groups[group]
+		if groupDay == nil {
+			return 0, false
+		}
+		value, ok := groupDay.bucketMedians[bucket]
+		if !ok {
+			return 0, false
+		}
+		total += value
+	}
+	return total, true
+}
+
+func (s *Service) calendarDays(days map[string]*dayData, selection Selection, today time.Time, groups []string) []CalendarDay {
 	month, _ := time.ParseInLocation("2006-01", selection.Month, s.localLocation)
 	month = localMidnight(month, s.localLocation)
 	end := month.AddDate(0, 1, 0)
@@ -367,68 +495,149 @@ func (s *Service) calendarDays(
 		entry := CalendarDay{
 			Date:       key,
 			Weekday:    weekdayToken(date.Weekday()),
-			Selectable: false,
+			Selectable: dayHasData(day) && !date.After(today) && cohortMatches(selection.Cohort, date.Weekday()),
+			Groups:     []CalendarGroup{},
 		}
 		if day != nil {
-			entry.HasData = day.meanPeople != nil
+			entry.HasData = dayHasData(day)
 			entry.Complete = day.complete
 			entry.PollCoverage = day.pollCoverage
-			entry.MeanPeople = cloneFloat(day.meanPeople)
-			entry.Selectable = entry.HasData && !date.After(today) && cohortMatches(selection.Cohort, date.Weekday())
-			if day.complete && day.meanPeople != nil && scaleMaximum != nil && *scaleMaximum > 0 {
-				intensity := math.Min(1, math.Max(0, *day.meanPeople / *scaleMaximum))
-				entry.ColorIntensity = &intensity
-			}
+		}
+		for _, group := range groups {
+			entry.Groups = append(entry.Groups, CalendarGroup{
+				ServiceGroup: group,
+				Points:       calendarPoints(day, group),
+			})
 		}
 		calendar = append(calendar, entry)
 	}
 	return calendar
 }
 
-func (s *Service) selectedDay(day *dayData) []SelectedDayPoint {
-	if day == nil {
-		return []SelectedDayPoint{}
+func calendarPoints(day *dayData, group string) []CalendarPoint {
+	if day == nil || day.groups[group] == nil {
+		return []CalendarPoint{}
 	}
-	points := make([]SelectedDayPoint, 0, len(day.observations))
-	var previous time.Time
-	for _, observation := range day.observations {
-		local := observation.ObservedAt.In(s.localLocation)
-		minute := float64(local.Hour()*60+local.Minute()) + float64(local.Second())/60 + float64(local.Nanosecond())/float64(time.Minute)
-		point := SelectedDayPoint{
-			ObservedAtUTC: observation.ObservedAt.UTC(),
-			MinuteOfDay:   minute,
-			PeopleCount:   cloneInt64(observation.PeopleCount),
-			Outcome:       observation.Outcome,
-		}
-		if !previous.IsZero() && observation.ObservedAt.Sub(previous) > 2*s.pollInterval {
-			point.BreakBefore = true
-		}
-		points = append(points, point)
-		previous = observation.ObservedAt
+	buckets := make([]int, 0, len(day.groups[group].bucketMedians))
+	for bucket := range day.groups[group].bucketMedians {
+		buckets = append(buckets, bucket)
+	}
+	sort.Ints(buckets)
+	points := make([]CalendarPoint, 0, len(buckets))
+	previous := -BucketMinutes
+	for _, bucket := range buckets {
+		points = append(points, CalendarPoint{
+			MinuteOfDay: bucket,
+			PeopleCount: day.groups[group].bucketMedians[bucket],
+			BreakBefore: len(points) > 0 && bucket-previous > BucketMinutes,
+		})
+		previous = bucket
 	}
 	return points
 }
 
-func chartDomain(aggregate []AggregatePoint, selected []SelectedDayPoint) ChartDomain {
+func (s *Service) selectedDay(day *dayData, groups []string) []ServiceGroupSelectedDay {
+	result := make([]ServiceGroupSelectedDay, 0, len(groups))
+	for _, group := range groups {
+		result = append(result, ServiceGroupSelectedDay{
+			ServiceGroup: group,
+			Points:       s.selectedDayForGroups(day, []string{group}),
+		})
+	}
+	return result
+}
+
+func (s *Service) combinedSelectedDay(day *dayData, groups []string) []SelectedDayPoint {
+	return s.selectedDayForGroups(day, groups)
+}
+
+func (s *Service) selectedDayForGroups(day *dayData, groups []string) []SelectedDayPoint {
+	if day == nil {
+		return []SelectedDayPoint{}
+	}
+	points := make([]SelectedDayPoint, 0, len(day.polls))
+	var previous time.Time
+	for _, poll := range day.polls {
+		local := poll.ObservedAt.In(s.localLocation)
+		minute := float64(local.Hour()*60+local.Minute()) + float64(local.Second())/60 + float64(local.Nanosecond())/float64(time.Minute)
+		point := SelectedDayPoint{
+			ObservedAtUTC: poll.ObservedAt.UTC(),
+			MinuteOfDay:   minute,
+			Outcome:       poll.Outcome,
+		}
+		var total int64
+		complete := len(groups) > 0
+		for _, group := range groups {
+			count, ok := poll.Counts[group]
+			if !ok {
+				complete = false
+				break
+			}
+			total += count
+		}
+		if complete {
+			point.PeopleCount = &total
+		}
+		if !previous.IsZero() && poll.ObservedAt.Sub(previous) > 2*s.pollInterval {
+			point.BreakBefore = true
+		}
+		points = append(points, point)
+		previous = poll.ObservedAt
+	}
+	return points
+}
+
+func chartDomain(
+	groups []ServiceGroupView,
+	selected []ServiceGroupSelectedDay,
+	active []string,
+	sum *CombinedSeries,
+	showSum bool,
+) ChartDomain {
+	activeSet := make(map[string]struct{}, len(active))
+	for _, group := range active {
+		activeSet[group] = struct{}{}
+	}
 	minimumMinute := 24 * 60
 	maximumMinute := 0
 	maximumPeople := 0.0
-	for _, point := range aggregate {
-		minimumMinute = min(minimumMinute, point.MinuteOfDay)
-		maximumMinute = max(maximumMinute, point.MinuteOfDay)
-		maximumPeople = math.Max(maximumPeople, point.Median)
-		if point.P90 != nil {
-			maximumPeople = math.Max(maximumPeople, *point.P90)
+	includeAggregate := func(points []AggregatePoint) {
+		for _, point := range points {
+			if point.Median == nil {
+				continue
+			}
+			minimumMinute = min(minimumMinute, point.MinuteOfDay)
+			maximumMinute = max(maximumMinute, point.MinuteOfDay)
+			maximumPeople = math.Max(maximumPeople, *point.Median)
+			if point.P90 != nil {
+				maximumPeople = math.Max(maximumPeople, *point.P90)
+			}
 		}
 	}
-	for _, point := range selected {
-		if point.PeopleCount == nil {
-			continue
+	includeSelected := func(points []SelectedDayPoint) {
+		for _, point := range points {
+			if point.PeopleCount == nil {
+				continue
+			}
+			minute := int(math.Floor(point.MinuteOfDay))
+			minimumMinute = min(minimumMinute, minute)
+			maximumMinute = max(maximumMinute, int(math.Ceil(point.MinuteOfDay)))
+			maximumPeople = math.Max(maximumPeople, float64(*point.PeopleCount))
 		}
-		minute := int(math.Floor(point.MinuteOfDay))
-		minimumMinute = min(minimumMinute, minute)
-		maximumMinute = max(maximumMinute, int(math.Ceil(point.MinuteOfDay)))
-		maximumPeople = math.Max(maximumPeople, float64(*point.PeopleCount))
+	}
+	for _, group := range groups {
+		if _, ok := activeSet[group.ID]; ok {
+			includeAggregate(group.Aggregate)
+		}
+	}
+	for _, group := range selected {
+		if _, ok := activeSet[group.ServiceGroup]; ok {
+			includeSelected(group.Points)
+		}
+	}
+	if showSum && sum != nil {
+		includeAggregate(sum.Aggregate)
+		includeSelected(sum.SelectedDay)
 	}
 	if minimumMinute > maximumMinute {
 		return ChartDomain{StartMinute: 0, EndMinute: 24 * 60, YMaximum: 10}
@@ -445,6 +654,19 @@ func chartDomain(aggregate []AggregatePoint, selected []SelectedDayPoint) ChartD
 	}
 }
 
+func calendarMaximum(days map[string]*dayData, group string) float64 {
+	maximum := 0.0
+	for _, day := range days {
+		if day.groups[group] == nil {
+			continue
+		}
+		for _, value := range day.groups[group].bucketMedians {
+			maximum = math.Max(maximum, value)
+		}
+	}
+	return math.Max(1, maximum)
+}
+
 func availableRange(observedDates []time.Time) AvailableRange {
 	if len(observedDates) == 0 {
 		return AvailableRange{}
@@ -459,29 +681,27 @@ func availableRange(observedDates []time.Time) AvailableRange {
 	}
 }
 
-func calendarScaleMaximum(days map[string]*dayData) *float64 {
-	var means []float64
-	for _, day := range days {
-		if day.complete && day.meanPeople != nil {
-			means = append(means, *day.meanPeople)
-		}
-	}
-	if len(means) == 0 {
-		return nil
-	}
-	value := math.Max(1, quantile(means, 0.95))
-	return &value
-}
-
 func sortedObservedDates(days map[string]*dayData) []time.Time {
 	dates := make([]time.Time, 0, len(days))
 	for _, day := range days {
-		if day.meanPeople != nil {
+		if dayHasData(day) {
 			dates = append(dates, day.date)
 		}
 	}
 	sort.Slice(dates, func(left, right int) bool { return dates[left].Before(dates[right]) })
 	return dates
+}
+
+func dayHasData(day *dayData) bool {
+	if day == nil {
+		return false
+	}
+	for _, group := range day.groups {
+		if group.meanPeople != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func latestMatchingDate(dates []time.Time, upperBound time.Time, cohort string) time.Time {
@@ -566,20 +786,4 @@ func quantile(values []float64, probability float64) float64 {
 	}
 	weight := position - float64(lower)
 	return sorted[lower]*(1-weight) + sorted[upper]*weight
-}
-
-func cloneFloat(value *float64) *float64 {
-	if value == nil {
-		return nil
-	}
-	copy := *value
-	return &copy
-}
-
-func cloneInt64(value *int64) *int64 {
-	if value == nil {
-		return nil
-	}
-	copy := *value
-	return &copy
 }

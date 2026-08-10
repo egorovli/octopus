@@ -258,6 +258,16 @@ func TestStoreReadOnlyProjectsObservationsWithoutWriteAuthority(t *testing.T) {
 	if observations[1].PeopleCount != nil || observations[1].Outcome != model.OutcomeMissingGroup {
 		t.Fatalf("missing observation = %+v", observations[1])
 	}
+	polls, err := reader.ReadPollObservations(ctx, "GOS Suchy Las")
+	if err != nil {
+		t.Fatalf("ReadPollObservations() error = %v", err)
+	}
+	if len(polls) != 2 || polls[0].Counts["BASEN"] != 0 || polls[0].Counts["SAUNA"] != 4 {
+		t.Fatalf("poll observations = %+v", polls)
+	}
+	if len(polls[1].Counts) != 0 || polls[1].Outcome != model.OutcomeMissingGroup {
+		t.Fatalf("missing poll observation = %+v", polls[1])
+	}
 	if err := reader.SavePoll(ctx, model.Poll{
 		ObservedAt: time.Now(),
 		Outcome:    model.OutcomeOK,

@@ -35,6 +35,12 @@ type Observation struct {
 	PeopleCount *int64
 }
 
+type PollObservation struct {
+	ObservedAt time.Time
+	Outcome    model.Outcome
+	Counts     map[string]int64
+}
+
 type Health struct {
 	LastPollAt          time.Time     `json:"last_poll_at_utc"`
 	Age                 time.Duration `json:"-"`
@@ -221,6 +227,55 @@ func (s *Store) ReadObservations(
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate observations: %w", err)
+	}
+	return observations, nil
+}
+
+func (s *Store) ReadPollObservations(
+	ctx context.Context,
+	locationName string,
+) ([]PollObservation, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT p.id, p.observed_at_utc, p.outcome, c.service_group, c.people_count
+		FROM polls p
+		LEFT JOIN counts c
+			ON c.poll_id = p.id
+			AND c.location_name = ?
+		ORDER BY p.observed_at_utc, p.id, c.service_group
+	`, locationName)
+	if err != nil {
+		return nil, fmt.Errorf("query poll observations: %w", err)
+	}
+	defer rows.Close()
+
+	var observations []PollObservation
+	var currentPollID int64 = -1
+	for rows.Next() {
+		var pollID int64
+		var observedAtText, outcomeText string
+		var serviceGroup sql.NullString
+		var peopleCount sql.NullInt64
+		if err := rows.Scan(&pollID, &observedAtText, &outcomeText, &serviceGroup, &peopleCount); err != nil {
+			return nil, fmt.Errorf("scan poll observation: %w", err)
+		}
+		if pollID != currentPollID {
+			observedAt, err := time.Parse(time.RFC3339Nano, observedAtText)
+			if err != nil {
+				return nil, fmt.Errorf("parse poll observation timestamp: %w", err)
+			}
+			observations = append(observations, PollObservation{
+				ObservedAt: observedAt.UTC(),
+				Outcome:    model.Outcome(outcomeText),
+				Counts:     make(map[string]int64),
+			})
+			currentPollID = pollID
+		}
+		if serviceGroup.Valid && peopleCount.Valid {
+			observations[len(observations)-1].Counts[serviceGroup.String] = peopleCount.Int64
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate poll observations: %w", err)
 	}
 	return observations, nil
 }
