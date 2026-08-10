@@ -19,6 +19,8 @@ The approved interface is the converged minimal overlay from the prototype branc
 
 The page discovers service groups from stored history and presents one independent toggle per group, with the latest occupancy count inside the control. Known upstream IDs receive localized labels (`BASEN` → `Бассейн`, `SAUNA` → `Сауна`); unknown IDs remain visible under their raw identifier. Any combination, including none, is valid. A separate optional control overlays the arithmetic sum of the selected groups. The page also keeps filters for weekdays, weekends, all days, and individual days of the week, plus previous/next month navigation. It deliberately omits explanatory KPI cards, editorial typography, range switches, and prose that merely restates what the charts already show.
 
+Every day filter remains selectable before that cohort has an observed day. In that case the normalized selection keeps the requested cohort and month, leaves `selected_date` empty, and renders an explicit no-matching-days state. The absence of history for a valid filter is not an API error or a refresh failure.
+
 ## User Stories
 
 1. As the pool visitor, I want to see the latest known number of people in every discovered service group, so that I can quickly judge current occupancy.

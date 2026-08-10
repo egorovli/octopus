@@ -317,8 +317,11 @@
   }
 
   function renderNoData(view) {
-    const message = view.service_groups.length ? "История пока не содержит выбираемого дня." : "Dashboard появится после первого сохранённого service-group count.";
-    return `<section class="panel no-data-state"><span class="kicker">NO HISTORY</span><h1>Истории пока недостаточно</h1><p>${message} Отсутствующая группа не превращается в ноль.</p></section>`;
+    if (view.available.first_date) {
+      const cohort = cohortLabel(view.selection.cohort);
+      return `<section class="panel no-data-state"><span class="kicker">NO MATCHING DAYS</span><h1>${escapeHTML(cohort)} — данных пока нет</h1><p>Фильтр активен. Графики появятся автоматически после первого наблюдённого дня этого типа.</p></section>`;
+    }
+    return `<section class="panel no-data-state"><span class="kicker">NO HISTORY</span><h1>Истории пока недостаточно</h1><p>Dashboard появится после первого сохранённого service-group count. Отсутствующая группа не превращается в ноль.</p></section>`;
   }
 
   function renderStatusBar(view) {

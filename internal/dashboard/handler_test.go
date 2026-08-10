@@ -78,6 +78,39 @@ func TestDashboardHandlerBuildsMultiGroupViewFromSQLite(t *testing.T) {
 	}
 }
 
+func TestDashboardAllowsCohortWithoutAnObservedDay(t *testing.T) {
+	t.Parallel()
+
+	fixture := newDashboardFixture(t, 5*time.Minute)
+	defer fixture.database.Close()
+	fixture.saveCounts(fixture.localDate(2026, time.August, 10).Add(8*time.Hour), map[string]int64{"BASEN": 4, "SAUNA": 1})
+
+	response := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/dashboard?month=2026-08&cohort=tue&group=BASEN&group=SAUNA&show_sum=1", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %s", response.Code, http.StatusOK, response.Body.String())
+	}
+	var view ViewModel
+	if err := json.NewDecoder(response.Body).Decode(&view); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if view.Selection.Month != "2026-08" || view.Selection.Cohort != "tue" || view.Selection.SelectedDate != "" {
+		t.Fatalf("selection = %+v", view.Selection)
+	}
+	if !reflect.DeepEqual(groupIDs(view.ServiceGroups), []string{"BASEN", "SAUNA"}) {
+		t.Fatalf("service groups = %v", groupIDs(view.ServiceGroups))
+	}
+	if !view.Selection.ShowSum || view.Sum == nil || view.Sum.Current.PeopleCount == nil || *view.Sum.Current.PeopleCount != 5 {
+		t.Fatalf("sum = %+v; selection = %+v", view.Sum, view.Selection)
+	}
+	if len(view.Sum.Aggregate) != 0 || len(view.Sum.SelectedDay) != 0 {
+		t.Fatalf("empty cohort sum series = %+v", view.Sum)
+	}
+	if len(view.Calendar) != 0 || len(view.SelectedDay) != 0 || view.Chart.YMaximum != 10 {
+		t.Fatalf("empty cohort view = %+v", view)
+	}
+}
+
 func TestDashboardDiscoversGroupsAndBuildsStrictSum(t *testing.T) {
 	t.Parallel()
 
@@ -175,7 +208,7 @@ func TestDashboardHandlerServesSelfContainedShellAndHealth(t *testing.T) {
 	if !strings.Contains(body, "/assets/d3.min.js") || strings.Contains(body, "https://") || strings.Contains(body, "http://") {
 		t.Fatalf("shell does not use only embedded assets: %s", body)
 	}
-	if !strings.Contains(body, "/assets/app.css?v=137ee96760d0") || !strings.Contains(body, "/assets/app.js?v=206dc0b70dc8") {
+	if !strings.Contains(body, "/assets/app.css?v=137ee96760d0") || !strings.Contains(body, "/assets/app.js?v=5eb6cf63c72d") {
 		t.Fatalf("shell does not cache-bust release assets: %s", body)
 	}
 	if !strings.Contains(response.Header().Get("Content-Security-Policy"), "default-src 'self'") {

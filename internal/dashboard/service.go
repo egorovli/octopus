@@ -134,6 +134,14 @@ func (s *Service) View(ctx context.Context, query Query) (ViewModel, error) {
 			CalendarMaximumPeople: calendarMaximum(days, group),
 		})
 	}
+	if len(selectedGroups) >= 2 {
+		view.Sum = &CombinedSeries{
+			ServiceGroups: append([]string(nil), selectedGroups...),
+			Current:       s.currentOccupancy(polls, selectedGroups, now),
+			Aggregate:     []AggregatePoint{},
+			SelectedDay:   []SelectedDayPoint{},
+		}
+	}
 	if selectedDate.IsZero() {
 		return view, nil
 	}
@@ -145,15 +153,11 @@ func (s *Service) View(ctx context.Context, query Query) (ViewModel, error) {
 	}
 	view.Calendar = s.calendarDays(days, selection, today, serviceGroupIDs)
 	view.SelectedDay = s.selectedDay(days[selection.SelectedDate], serviceGroupIDs)
-	if len(selectedGroups) >= 2 {
+	if view.Sum != nil {
 		aggregate, cohortDays := aggregateProfile(days, selectedDate, selection.Cohort, selectedGroups)
-		view.Sum = &CombinedSeries{
-			ServiceGroups:  append([]string(nil), selectedGroups...),
-			Current:        s.currentOccupancy(polls, selectedGroups, now),
-			CohortDayCount: cohortDays,
-			Aggregate:      aggregate,
-			SelectedDay:    s.combinedSelectedDay(days[selection.SelectedDate], selectedGroups),
-		}
+		view.Sum.CohortDayCount = cohortDays
+		view.Sum.Aggregate = aggregate
+		view.Sum.SelectedDay = s.combinedSelectedDay(days[selection.SelectedDate], selectedGroups)
 	}
 	view.Chart = chartDomain(view.ServiceGroups, view.SelectedDay, selectedGroups, view.Sum, selection.ShowSum)
 	return view, nil
@@ -376,7 +380,7 @@ func (s *Service) resolveSelection(
 	if selection.Cohort != "" {
 		candidate := latestMatchingDate(observedDates, upperBound, selection.Cohort)
 		if candidate.IsZero() {
-			return Selection{}, time.Time{}, &ValidationError{Message: "no occupancy data matches cohort"}
+			return selection, time.Time{}, nil
 		}
 		selection.Month = candidate.Format("2006-01")
 		selection.SelectedDate = candidate.Format("2006-01-02")
