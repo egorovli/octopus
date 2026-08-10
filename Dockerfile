@@ -33,6 +33,8 @@ COPY --from=build /out/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
 ENV DATABASE_PATH=/data/octopus.sqlite
 
+EXPOSE 8080
+
 ENTRYPOINT ["/octopus"]
 CMD ["run"]
 

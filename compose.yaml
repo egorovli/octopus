@@ -4,7 +4,7 @@ services:
       context: .
       args:
         VERSION: ${VERSION:-dev}
-    image: octopus-occupancy-collector:local
+    image: octopus-occupancy:local
     restart: unless-stopped
     init: true
     read_only: true
@@ -23,6 +23,46 @@ services:
       TARGET_SERVICE_GROUP: ${TARGET_SERVICE_GROUP:-BASEN}
     volumes:
       - octopus-data:/data
+
+  dashboard:
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-dev}
+    image: octopus-occupancy:local
+    command:
+      - dashboard
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    depends_on:
+      collector:
+        condition: service_healthy
+    environment:
+      POLL_INTERVAL: ${POLL_INTERVAL:-5m}
+      DATABASE_PATH: /data/octopus.sqlite
+      HTTP_TIMEOUT: ${HTTP_TIMEOUT:-5s}
+      TARGET_LOCATION: ${TARGET_LOCATION:-GOS Suchy Las}
+      TARGET_SERVICE_GROUP: ${TARGET_SERVICE_GROUP:-BASEN}
+      DASHBOARD_LISTEN_ADDR: ${DASHBOARD_LISTEN_ADDR:-:8080}
+    ports:
+      - "${DASHBOARD_PUBLISH_ADDRESS:-127.0.0.1}:${DASHBOARD_PORT:-8080}:8080"
+    volumes:
+      - octopus-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - /octopus
+        - dashboard-health
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
 
 volumes:
   octopus-data:
