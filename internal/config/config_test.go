@@ -19,19 +19,23 @@ func TestLoadFromDefaults(t *testing.T) {
 	if cfg.PollInterval != 5*time.Minute {
 		t.Fatalf("PollInterval = %s", cfg.PollInterval)
 	}
+	if cfg.DashboardAddr != ":8080" {
+		t.Fatalf("DashboardAddr = %q", cfg.DashboardAddr)
+	}
 }
 
 func TestLoadFromOverrides(t *testing.T) {
 	t.Parallel()
 
 	cfg, err := LoadFrom(mapLookup(map[string]string{
-		"OCTOPUS_API_URL":      "http://127.0.0.1:8080/counts",
-		"POLL_INTERVAL":        "1m",
-		"DATABASE_PATH":        "/tmp/test.sqlite",
-		"HTTP_TIMEOUT":         "2s",
-		"USER_AGENT":           "test-agent",
-		"TARGET_LOCATION":      "Pool",
-		"TARGET_SERVICE_GROUP": "Sauna",
+		"OCTOPUS_API_URL":       "http://127.0.0.1:8080/counts",
+		"POLL_INTERVAL":         "1m",
+		"DATABASE_PATH":         "/tmp/test.sqlite",
+		"HTTP_TIMEOUT":          "2s",
+		"USER_AGENT":            "test-agent",
+		"TARGET_LOCATION":       "Pool",
+		"TARGET_SERVICE_GROUP":  "Sauna",
+		"DASHBOARD_LISTEN_ADDR": "127.0.0.1:9090",
 	}))
 	if err != nil {
 		t.Fatalf("LoadFrom() error = %v", err)
@@ -41,6 +45,9 @@ func TestLoadFromOverrides(t *testing.T) {
 	}
 	if cfg.TargetLocation != "Pool" || cfg.TargetGroup != "Sauna" {
 		t.Fatalf("target = %q/%q", cfg.TargetLocation, cfg.TargetGroup)
+	}
+	if cfg.DashboardAddr != "127.0.0.1:9090" {
+		t.Fatalf("DashboardAddr = %q", cfg.DashboardAddr)
 	}
 }
 
@@ -56,6 +63,7 @@ func TestLoadFromRejectsUnsafeConfiguration(t *testing.T) {
 		{name: "timeout not shorter", values: map[string]string{"POLL_INTERVAL": "1m", "HTTP_TIMEOUT": "1m"}, message: "HTTP_TIMEOUT"},
 		{name: "invalid URL", values: map[string]string{"OCTOPUS_API_URL": "ftp://example.com"}, message: "OCTOPUS_API_URL"},
 		{name: "newline user agent", values: map[string]string{"USER_AGENT": "bad\nagent"}, message: "USER_AGENT"},
+		{name: "dashboard address without port", values: map[string]string{"DASHBOARD_LISTEN_ADDR": "localhost"}, message: "DASHBOARD_LISTEN_ADDR"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

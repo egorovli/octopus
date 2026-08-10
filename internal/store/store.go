@@ -24,8 +24,15 @@ import (
 var migrationFiles embed.FS
 
 type Store struct {
-	db   *sql.DB
-	path string
+	db       *sql.DB
+	path     string
+	readOnly bool
+}
+
+type Observation struct {
+	ObservedAt  time.Time
+	Outcome     model.Outcome
+	PeopleCount *int64
 }
 
 type Health struct {
@@ -70,11 +77,52 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return store, nil
 }
 
+func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
+	if path == ":memory:" {
+		return nil, fmt.Errorf("read-only SQLite requires a file-backed database")
+	}
+	dataSourceName := path
+	if !strings.HasPrefix(path, "file:") {
+		dataSourceName = "file:" + filepath.ToSlash(path) + "?mode=ro"
+	} else if !strings.Contains(path, "?") {
+		dataSourceName += "?mode=ro"
+	} else {
+		dataSourceName += "&mode=ro"
+	}
+
+	db, err := sql.Open("sqlite", dataSourceName)
+	if err != nil {
+		return nil, fmt.Errorf("open read-only SQLite: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	for _, statement := range []string{
+		"PRAGMA busy_timeout=5000",
+		"PRAGMA foreign_keys=ON",
+		"PRAGMA query_only=ON",
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("configure read-only SQLite with %q: %w", statement, err)
+		}
+	}
+	store := &Store{db: db, path: path, readOnly: true}
+	if err := store.CheckReadable(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
 func (s *Store) Close() error {
 	return s.db.Close()
 }
 
 func (s *Store) SavePoll(ctx context.Context, poll model.Poll) error {
+	if s.readOnly {
+		return fmt.Errorf("store is read-only")
+	}
 	if poll.ObservedAt.IsZero() {
 		return fmt.Errorf("observed timestamp is required")
 	}
@@ -127,6 +175,71 @@ func (s *Store) SavePoll(ctx context.Context, poll model.Poll) error {
 
 	if err := transaction.Commit(); err != nil {
 		return fmt.Errorf("commit poll transaction: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ReadObservations(
+	ctx context.Context,
+	locationName string,
+	serviceGroup string,
+) ([]Observation, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT p.observed_at_utc, p.outcome, c.people_count
+		FROM polls p
+		LEFT JOIN counts c
+			ON c.poll_id = p.id
+			AND c.location_name = ?
+			AND c.service_group = ?
+		ORDER BY p.observed_at_utc, p.id
+	`, locationName, serviceGroup)
+	if err != nil {
+		return nil, fmt.Errorf("query observations: %w", err)
+	}
+	defer rows.Close()
+
+	var observations []Observation
+	for rows.Next() {
+		var observedAtText, outcomeText string
+		var peopleCount sql.NullInt64
+		if err := rows.Scan(&observedAtText, &outcomeText, &peopleCount); err != nil {
+			return nil, fmt.Errorf("scan observation: %w", err)
+		}
+		observedAt, err := time.Parse(time.RFC3339Nano, observedAtText)
+		if err != nil {
+			return nil, fmt.Errorf("parse observation timestamp: %w", err)
+		}
+		observation := Observation{
+			ObservedAt: observedAt.UTC(),
+			Outcome:    model.Outcome(outcomeText),
+		}
+		if peopleCount.Valid {
+			value := peopleCount.Int64
+			observation.PeopleCount = &value
+		}
+		observations = append(observations, observation)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate observations: %w", err)
+	}
+	return observations, nil
+}
+
+func (s *Store) CheckReadable(ctx context.Context) error {
+	var quickCheck string
+	if err := s.db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&quickCheck); err != nil {
+		return fmt.Errorf("run SQLite quick_check: %w", err)
+	}
+	if quickCheck != "ok" {
+		return fmt.Errorf("SQLite quick_check returned %q", quickCheck)
+	}
+	var pollsTable string
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT name
+		FROM sqlite_master
+		WHERE type = 'table' AND name = 'polls'
+	`).Scan(&pollsTable); err != nil {
+		return fmt.Errorf("find polls table: %w", err)
 	}
 	return nil
 }

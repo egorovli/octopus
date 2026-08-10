@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -16,6 +17,7 @@ const (
 	DefaultUserAgent      = "octopus-occupancy-collector/dev (private use)"
 	DefaultTargetLocation = "GOS Suchy Las"
 	DefaultTargetGroup    = "BASEN"
+	DefaultDashboardAddr  = ":8080"
 	MinimumPollInterval   = time.Minute
 	MaximumPollInterval   = 24 * time.Hour
 )
@@ -28,6 +30,7 @@ type Config struct {
 	UserAgent      string
 	TargetLocation string
 	TargetGroup    string
+	DashboardAddr  string
 }
 
 type LookupEnv func(string) (string, bool)
@@ -43,6 +46,7 @@ func LoadFrom(lookup LookupEnv) (Config, error) {
 		UserAgent:      valueOrDefault(lookup, "USER_AGENT", DefaultUserAgent),
 		TargetLocation: valueOrDefault(lookup, "TARGET_LOCATION", DefaultTargetLocation),
 		TargetGroup:    valueOrDefault(lookup, "TARGET_SERVICE_GROUP", DefaultTargetGroup),
+		DashboardAddr:  valueOrDefault(lookup, "DASHBOARD_LISTEN_ADDR", DefaultDashboardAddr),
 	}
 
 	var err error
@@ -83,6 +87,10 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.TargetGroup) == "" {
 		return fmt.Errorf("TARGET_SERVICE_GROUP must not be empty")
+	}
+	host, port, err := net.SplitHostPort(c.DashboardAddr)
+	if err != nil || port == "" || strings.ContainsAny(host, "\r\n") {
+		return fmt.Errorf("DASHBOARD_LISTEN_ADDR must be a valid host:port address")
 	}
 	return nil
 }

@@ -207,3 +207,112 @@ func TestStoreMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("migration count = %d", migrations)
 	}
 }
+
+func TestStoreReadOnlyProjectsObservationsWithoutWriteAuthority(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "octopus.sqlite")
+	writer, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	zero := int64(0)
+	for index, poll := range []model.Poll{
+		{
+			ObservedAt: time.Date(2026, 8, 10, 8, 0, 0, 0, time.UTC),
+			Outcome:    model.OutcomeOK,
+			Counts: []model.Count{
+				{LocationName: "GOS Suchy Las", ServiceGroup: "BASEN", PeopleCount: zero},
+				{LocationName: "GOS Suchy Las", ServiceGroup: "SAUNA", PeopleCount: 4},
+			},
+		},
+		{
+			ObservedAt: time.Date(2026, 8, 10, 8, 5, 0, 0, time.UTC),
+			Outcome:    model.OutcomeMissingGroup,
+		},
+	} {
+		if err := writer.SavePoll(ctx, poll); err != nil {
+			t.Fatalf("SavePoll(%d) error = %v", index, err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("writer Close() error = %v", err)
+	}
+
+	reader, err := OpenReadOnly(ctx, path)
+	if err != nil {
+		t.Fatalf("OpenReadOnly() error = %v", err)
+	}
+	defer reader.Close()
+	observations, err := reader.ReadObservations(ctx, "GOS Suchy Las", "BASEN")
+	if err != nil {
+		t.Fatalf("ReadObservations() error = %v", err)
+	}
+	if len(observations) != 2 {
+		t.Fatalf("len(observations) = %d, want 2", len(observations))
+	}
+	if observations[0].PeopleCount == nil || *observations[0].PeopleCount != 0 {
+		t.Fatalf("first count = %v, want legitimate zero", observations[0].PeopleCount)
+	}
+	if observations[1].PeopleCount != nil || observations[1].Outcome != model.OutcomeMissingGroup {
+		t.Fatalf("missing observation = %+v", observations[1])
+	}
+	if err := reader.SavePoll(ctx, model.Poll{
+		ObservedAt: time.Now(),
+		Outcome:    model.OutcomeOK,
+	}); err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("SavePoll() error = %v, want read-only failure", err)
+	}
+}
+
+func TestOpenReadOnlyRequiresExistingSchema(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	if _, err := OpenReadOnly(ctx, filepath.Join(t.TempDir(), "missing.sqlite")); err == nil {
+		t.Fatal("OpenReadOnly() error = nil, want missing database failure")
+	}
+}
+
+func TestReadOnlyStoreSeesConcurrentWALWrites(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "octopus.sqlite")
+	writer, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer writer.Close()
+	if err := writer.SavePoll(ctx, model.Poll{
+		ObservedAt: time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC),
+		Outcome:    model.OutcomeMissingGroup,
+	}); err != nil {
+		t.Fatalf("first SavePoll() error = %v", err)
+	}
+
+	reader, err := OpenReadOnly(ctx, path)
+	if err != nil {
+		t.Fatalf("OpenReadOnly() error = %v", err)
+	}
+	defer reader.Close()
+	if err := writer.SavePoll(ctx, model.Poll{
+		ObservedAt: time.Date(2026, 8, 10, 10, 5, 0, 0, time.UTC),
+		Outcome:    model.OutcomeOK,
+		Counts: []model.Count{{
+			LocationName: "GOS Suchy Las",
+			ServiceGroup: "BASEN",
+			PeopleCount:  17,
+		}},
+	}); err != nil {
+		t.Fatalf("concurrent SavePoll() error = %v", err)
+	}
+	observations, err := reader.ReadObservations(ctx, "GOS Suchy Las", "BASEN")
+	if err != nil {
+		t.Fatalf("ReadObservations() error = %v", err)
+	}
+	if len(observations) != 2 || observations[1].PeopleCount == nil || *observations[1].PeopleCount != 17 {
+		t.Fatalf("observations after WAL write = %+v", observations)
+	}
+}
