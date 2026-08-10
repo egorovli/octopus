@@ -46,8 +46,10 @@ func (h *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request)
 		h.serveFile(response, "index.html", "text/html; charset=utf-8")
 	case request.URL.Path == "/api/v1/dashboard":
 		h.serveDashboard(response, request)
-	case request.URL.Path == "/healthz":
-		h.serveHealth(response, request)
+	case request.URL.Path == "/health":
+		h.serveHealth(response)
+	case request.URL.Path == "/ready":
+		h.serveReady(response, request)
 	case strings.HasPrefix(request.URL.Path, "/assets/"):
 		h.serveAsset(response, request.URL.Path)
 	default:
@@ -87,11 +89,19 @@ func (h *Handler) serveDashboard(response http.ResponseWriter, request *http.Req
 	_ = json.NewEncoder(response).Encode(view)
 }
 
-func (h *Handler) serveHealth(response http.ResponseWriter, request *http.Request) {
+func (h *Handler) serveHealth(response http.ResponseWriter) {
+	writeStatusOK(response)
+}
+
+func (h *Handler) serveReady(response http.ResponseWriter, request *http.Request) {
 	if err := h.service.CheckReadable(request.Context()); err != nil {
 		writeJSONError(response, http.StatusServiceUnavailable, "database is not readable")
 		return
 	}
+	writeStatusOK(response)
+}
+
+func writeStatusOK(response http.ResponseWriter) {
 	response.Header().Set("Cache-Control", "no-store")
 	response.Header().Set("Content-Type", "application/json; charset=utf-8")
 	response.WriteHeader(http.StatusOK)

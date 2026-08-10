@@ -99,6 +99,7 @@ func TestDashboardHandlerValidatesTheExternalContract(t *testing.T) {
 		{name: "repeated parameter", method: http.MethodGet, path: "/api/v1/dashboard?cohort=all&cohort=weekday", status: http.StatusBadRequest},
 		{name: "unknown parameter", method: http.MethodGet, path: "/api/v1/dashboard?from=2020-01-01", status: http.StatusBadRequest},
 		{name: "write method", method: http.MethodPost, path: "/api/v1/dashboard", status: http.StatusMethodNotAllowed},
+		{name: "legacy health route", method: http.MethodGet, path: "/healthz", status: http.StatusNotFound},
 		{name: "unknown route", method: http.MethodGet, path: "/admin", status: http.StatusNotFound},
 	}
 	for _, test := range tests {
@@ -131,10 +132,33 @@ func TestDashboardHandlerServesSelfContainedShellAndHealth(t *testing.T) {
 		t.Fatalf("CSP = %q", response.Header().Get("Content-Security-Policy"))
 	}
 
+	for _, path := range []string{"/health", "/ready"} {
+		response = httptest.NewRecorder()
+		fixture.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || response.Body.String() != "{\"status\":\"ok\"}\n" {
+			t.Fatalf("%s status/body = %d/%q", path, response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestDashboardHealthRemainsLiveWhenReadinessFails(t *testing.T) {
+	t.Parallel()
+
+	fixture := newDashboardFixture(t, 5*time.Minute)
+	if err := fixture.database.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+
+	response := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("health status = %d, want %d", response.Code, http.StatusOK)
+	}
+
 	response = httptest.NewRecorder()
-	fixture.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-	if response.Code != http.StatusOK || response.Body.String() != "{\"status\":\"ok\"}\n" {
-		t.Fatalf("health status/body = %d/%q", response.Code, response.Body.String())
+	fixture.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ready", nil))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readiness status = %d, want %d", response.Code, http.StatusServiceUnavailable)
 	}
 }
 

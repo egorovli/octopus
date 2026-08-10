@@ -200,7 +200,7 @@ func runDashboardHealth(cfg config.Config) int {
 		writeError("resolve dashboard health address", err)
 		return 2
 	}
-	url := "http://" + net.JoinHostPort("127.0.0.1", port) + "/healthz"
+	url := "http://" + net.JoinHostPort("127.0.0.1", port) + "/ready"
 	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
 	if err != nil {
 		writeError("create dashboard health request", err)
@@ -214,7 +214,7 @@ func runDashboardHealth(cfg config.Config) int {
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 	if response.StatusCode != http.StatusOK {
-		writeError("dashboard unhealthy", fmt.Errorf("health endpoint returned %s", response.Status))
+		writeError("dashboard unhealthy", fmt.Errorf("readiness endpoint returned %s", response.Status))
 		return 1
 	}
 	return 0

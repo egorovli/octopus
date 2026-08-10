@@ -90,8 +90,11 @@ The dashboard is a single embedded HTML/CSS/JavaScript page using a vendored D3 
 ```text
 GET /
 GET /api/v1/dashboard
-GET /healthz
+GET /health
+GET /ready
 ```
+
+`/health` is a process liveness probe. `/ready` additionally verifies that the dashboard can read SQLite; Docker uses this readiness route for the dashboard healthcheck.
 
 The browser receives a server-computed view model rather than raw SQLite rows. The Go analysis layer:
 
