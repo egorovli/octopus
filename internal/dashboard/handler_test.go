@@ -175,8 +175,16 @@ func TestDashboardHandlerServesSelfContainedShellAndHealth(t *testing.T) {
 	if !strings.Contains(body, "/assets/d3.min.js") || strings.Contains(body, "https://") || strings.Contains(body, "http://") {
 		t.Fatalf("shell does not use only embedded assets: %s", body)
 	}
+	if !strings.Contains(body, "/assets/app.css?v=137ee96760d0") || !strings.Contains(body, "/assets/app.js?v=206dc0b70dc8") {
+		t.Fatalf("shell does not cache-bust release assets: %s", body)
+	}
 	if !strings.Contains(response.Header().Get("Content-Security-Policy"), "default-src 'self'") {
 		t.Fatalf("CSP = %q", response.Header().Get("Content-Security-Policy"))
+	}
+	response = httptest.NewRecorder()
+	fixture.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `style="`) {
+		t.Fatalf("application script must not generate CSP-blocked inline styles")
 	}
 
 	for _, path := range []string{"/health", "/ready"} {

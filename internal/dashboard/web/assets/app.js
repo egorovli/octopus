@@ -171,7 +171,7 @@
     const observed = group.current.observed_at_utc ? formatObservationTime(group.current.observed_at_utc) : "нет наблюдений";
     const freshness = freshnessLabel(group.current.freshness);
     return `
-      <button class="service-toggle${active ? " is-active" : ""}${meta.localized ? "" : " is-unmapped"}" type="button" data-service-group="${escapeHTML(group.id)}" aria-pressed="${active}" style="--group:${meta.color}" title="${escapeHTML(`${meta.label}: ${current}; ${freshness}, ${observed}`)}">
+      <button class="service-toggle ${groupClass(group.id)}${active ? " is-active" : ""}${meta.localized ? "" : " is-unmapped"}" type="button" data-service-group="${escapeHTML(group.id)}" aria-pressed="${active}" title="${escapeHTML(`${meta.label}: ${current}; ${freshness}, ${observed}`)}">
         <i aria-hidden="true"></i>
         <span><strong>${escapeHTML(meta.label)}</strong><small>${meta.localized ? escapeHTML(group.id) : "UNMAPPED · RAW ID"}</small></span>
         <b>${current}</b>
@@ -213,7 +213,7 @@
 
   function renderLegend(view, active) {
     if (!active.length) return "";
-    return `<div class="chart-legend">${active.map((group) => `<span style="--group:${groupMeta(group.id).color}"><i></i>${escapeHTML(group.id)}</span>`).join("")}${view.selection.show_sum ? `<span class="sum-key"><i></i>Σ ВЫБРАННЫХ</span>` : ""}</div>`;
+    return `<div class="chart-legend">${active.map((group) => `<span class="${groupClass(group.id)}"><i></i>${escapeHTML(group.id)}</span>`).join("")}${view.selection.show_sum ? `<span class="sum-key"><i></i>Σ ВЫБРАННЫХ</span>` : ""}</div>`;
   }
 
   function renderNoGroups() {
@@ -230,7 +230,7 @@
         ${panelHeader("CALENDAR", `${MONTH_NAMES[monthNumber - 1]} ${year}`, renderMonthNavigation(view))}
         <div class="weekdays">${["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"].map((day) => `<span>${day}</span>`).join("")}</div>
         <div class="calendar-grid">${blanks}${cells}</div>
-        <footer class="calendar-key">${active.map((group) => `<span style="--group:${groupMeta(group.id).color}"><i></i>${escapeHTML(group.id)}</span>`).join("")}${view.selection.show_sum ? `<span class="sum-key"><i></i>Σ ВЫБРАННЫХ</span>` : ""}<small>Масштаб стабилен отдельно для каждой группы.</small></footer>
+        <footer class="calendar-key">${active.map((group) => `<span class="${groupClass(group.id)}"><i></i>${escapeHTML(group.id)}</span>`).join("")}${view.selection.show_sum ? `<span class="sum-key"><i></i>Σ ВЫБРАННЫХ</span>` : ""}<small>Масштаб стабилен отдельно для каждой группы.</small></footer>
       </section>`;
   }
 
@@ -463,7 +463,7 @@
   }
 
   function tooltipLine(groupID, value) {
-    return `<span style="--group:${groupMeta(groupID).color}"><i></i>${escapeHTML(groupID)}: <strong>${escapeHTML(value)}</strong></span>`;
+    return `<span class="${groupClass(groupID)}"><i></i>${escapeHTML(groupID)}: <strong>${escapeHTML(value)}</strong></span>`;
   }
 
   function nearestSelectedValue(points, minute) {
@@ -528,6 +528,12 @@
   function groupColor(groupID) {
     if (GROUP_COLOR_OVERRIDES[groupID]) return GROUP_COLOR_OVERRIDES[groupID];
     return GROUP_COLOR_PALETTE[hashNumber(groupID) % GROUP_COLOR_PALETTE.length];
+  }
+
+  function groupClass(groupID) {
+    if (groupID === "BASEN") return "group-color-basen";
+    if (groupID === "SAUNA") return "group-color-sauna";
+    return `group-color-${hashNumber(groupID) % GROUP_COLOR_PALETTE.length}`;
   }
 
   function currentValue(current) {
