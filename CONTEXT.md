@@ -1,4 +1,4 @@
-# Pool Occupancy
+# Occupancy
 
 This context records observations of swimming-pool occupancy and turns their history into an honest view of current and typical busyness.
 
@@ -12,6 +12,10 @@ _Avoid_: Sample, reading
 A non-negative number of people observed for one location and service group by a successful poll.
 _Avoid_: Capacity, attendance
 
+**Service group**:
+The upstream raw identifier for one separately reported occupancy count, such as `BASEN` or `SAUNA`. It remains the storage and API identity even when the interface supplies a localized label.
+_Avoid_: Facility, unique visitor category
+
 **Poll outcome**:
 The result of a poll, describing either a successful observation or why no occupancy count was produced.
 _Avoid_: Status
@@ -21,8 +25,12 @@ A successful upstream response in which the target service group is absent. It r
 _Avoid_: Empty pool, zero occupancy
 
 **Current occupancy**:
-The latest occupancy count together with whether it is still fresh enough to describe the present.
+The latest occupancy count for one service group, or for a strict combination of groups, together with whether it is still fresh enough to describe the present.
 _Avoid_: Live count
+
+**Combined occupancy**:
+The arithmetic sum of selected service groups at an instant or time bucket where every selected group has a value. It is unavailable when any component is missing and never claims to count unique people because groups may overlap.
+_Avoid_: Total visitors, unique visitors, partial sum
 
 **Selected day**:
 The local calendar day chosen for detailed inspection and comparison with earlier days.

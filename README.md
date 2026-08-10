@@ -1,6 +1,6 @@
 # Octopus occupancy
 
-A small private collector and read-only dashboard for the aggregate occupancy feed used by [Park Wodny Octopus](https://octopus.suchylas.pl/). The collector polls the source JSON directly, keeps the complete successful response in SQLite, and normalizes every returned service group. The dashboard turns that history into a current count, a calendar, a selected-day trace, and a median with percentile intervals.
+A small private collector and public read-only dashboard for the aggregate occupancy feed used by [Park Wodny Octopus](https://octopus.suchylas.pl/). The collector polls the source JSON directly, keeps the complete successful response in SQLite, and normalizes every returned service group. The dashboard turns that history into per-group current counts, overlaid typical profiles, calendar sparklines, and selected-day traces.
 
 The service deliberately does not scrape the WordPress page or turn a missing group into zero. See the [source analysis](docs/research/2026-08-09-octopus-occupancy-source-analysis.md) for the observed endpoint contract and its limitations.
 
@@ -104,9 +104,12 @@ The browser receives a server-computed view model rather than raw SQLite rows. T
 - keeps legitimate zeroes while preserving missing groups, source errors, and collection gaps as unavailable data;
 - reports the number of contributing days for every aggregate bucket;
 - marks a past day complete only when distinct poll slots cover at least 90% of its 23-, 24-, or 25-hour local day;
-- uses the mean of valid 15-minute buckets for calendar busyness and one cross-month color scale capped at the historical 95th percentile.
+- returns a 15-minute daily profile for every discovered service group while keeping missing buckets as gaps;
+- computes an optional arithmetic sum only when every selected group has a value in the same bucket or poll.
 
-Query state is bookmarkable with `month`, `cohort`, and `selected_date` parameters. Supported cohorts are `weekday`, `weekend`, `all`, and `mon` through `sun`. JSON responses use `Cache-Control: no-store`; the page refreshes once a minute while visible and retains the last successful view across a transient refresh failure.
+The page creates one independent toggle for every discovered raw service-group ID. `BASEN` and `SAUNA` receive localized labels; an unknown future ID remains visible unchanged and requires no release. Any combination, including no active lines, is valid. The optional `Σ` line is an arithmetic sum, not a unique-visitor count because the upstream groups may overlap. Calendar sparklines use a five-sample triangular smoothing window for readability without crossing data gaps; selected-day charts retain raw poll cadence.
+
+Query state is bookmarkable with `month`, `cohort`, `selected_date`, repeated `group`, and optional `show_sum=1` parameters. Supported cohorts are `weekday`, `weekend`, `all`, and `mon` through `sun`. JSON responses use `Cache-Control: no-store`; the page refreshes once a minute while visible and retains the last successful view across a transient refresh failure.
 
 ## Health
 
@@ -165,4 +168,4 @@ Use `Ctrl-C` or send `SIGTERM` for graceful shutdown. Other commands are `health
 
 ## Scope
 
-This version includes collection, embedded migrations, SQLite persistence, health, structured logs, export, and a publicly reachable read-only occupancy dashboard. It does not include user accounts, mutations, predictions, alerts, sauna analytics, registry publishing, deployment automation, or a backup subsystem.
+This version includes collection, embedded migrations, SQLite persistence, health, structured logs, export, and a publicly reachable read-only multi-group occupancy dashboard. It does not include user accounts, mutations, predictions, alerts, registry publishing, deployment automation, or a backup subsystem.
