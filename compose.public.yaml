@@ -1,0 +1,19 @@
+services:
+  dashboard:
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: srv_traefik
+      traefik.http.routers.octopus.entrypoints: websecure
+      traefik.http.routers.octopus.rule: Host(`octopus.egorov.io`)
+      traefik.http.routers.octopus.service: octopus
+      traefik.http.routers.octopus.tls: "true"
+      traefik.http.routers.octopus.tls.certresolver: cloudflare
+      traefik.http.services.octopus.loadbalancer.server.port: "8080"
+    networks:
+      - default
+      - traefik
+
+networks:
+  traefik:
+    name: srv_traefik
+    external: true

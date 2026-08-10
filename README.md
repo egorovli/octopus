@@ -26,7 +26,15 @@ By default the dashboard is published only on the Docker host loopback:
 http://127.0.0.1:8080/
 ```
 
-For the private server, set `DASHBOARD_PUBLISH_ADDRESS` in the untracked `.env` to the host's Tailscale IPv4 address. Do not bind it to a public interface. There is no application login in v1; the tailnet is the access boundary.
+For direct administration on the private server, set `DASHBOARD_PUBLISH_ADDRESS` in the untracked `.env` to the host's Tailscale IPv4 address. Do not bind port 8080 to a public interface.
+
+The production server exposes the read-only page at [octopus.egorov.io](https://octopus.egorov.io/) through its existing Traefik instance. The production overlay connects only the dashboard container to Traefik's external Docker network; the collector and SQLite volume remain on the project-private network:
+
+```sh
+docker compose -f compose.yaml -f compose.public.yaml up -d
+```
+
+The server `.env` sets `COMPOSE_FILE=compose.yaml:compose.public.yaml` so normal operational commands keep the overlay enabled. `octopus.egorov.io` is a proxied Cloudflare `A` record for the server. Traefik terminates HTTPS with its `cloudflare` ACME certificate resolver and forwards only that hostname to dashboard port 8080. The dashboard has no application login; its occupancy data and read-only API are public.
 
 The API server currently omits its issuing TLS intermediate certificate. The image supplements the normal distroless trust bundle with that specific [public Certum intermediate](certs/README.md), verified by its published fingerprint. Normal certificate and hostname verification stays enabled.
 
@@ -54,6 +62,8 @@ Copy `.env.example` to `.env` to override defaults.
 | `DASHBOARD_LISTEN_ADDR` | `:8080` | HTTP listen address inside the dashboard container |
 | `DASHBOARD_PUBLISH_ADDRESS` | `127.0.0.1` | Host interface used by Compose; set to the private Tailscale IPv4 on the server |
 | `DASHBOARD_PORT` | `8080` | Host port used by Compose |
+
+The public hostname and Traefik network are deliberately fixed in `compose.public.yaml`; they are deployment topology rather than application settings.
 
 Polling starts immediately and continues around the clock. Successful source responses reset failure backoff, including valid responses where the expected group is absent. Transport, HTTP, timeout, or parse failures are recorded and exponentially delay subsequent requests up to one hour. A valid `Retry-After` response header is honored up to the same one-hour cap.
 
@@ -152,4 +162,4 @@ Use `Ctrl-C` or send `SIGTERM` for graceful shutdown. Other commands are `health
 
 ## Scope
 
-This private version includes collection, embedded migrations, SQLite persistence, health, structured logs, export, and the read-only occupancy dashboard. It does not include public access, user accounts, mutations, predictions, alerts, sauna analytics, registry publishing, deployment automation, or a backup subsystem.
+This version includes collection, embedded migrations, SQLite persistence, health, structured logs, export, and a publicly reachable read-only occupancy dashboard. It does not include user accounts, mutations, predictions, alerts, sauna analytics, registry publishing, deployment automation, or a backup subsystem.
