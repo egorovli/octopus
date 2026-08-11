@@ -17,6 +17,8 @@ type Query struct {
 	Month                 string
 	Cohort                string
 	SelectedDate          string
+	AnalysisStart         string
+	AnalysisEnd           string
 	ServiceGroups         []string
 	ServiceGroupsProvided bool
 	ShowSum               bool
@@ -32,7 +34,9 @@ type ViewModel struct {
 	Calendar            []CalendarDay             `json:"calendar"`
 	SelectedDay         []ServiceGroupSelectedDay `json:"selected_day"`
 	Sum                 *CombinedSeries           `json:"sum,omitempty"`
-	Chart               ChartDomain               `json:"chart"`
+	OverviewChart       ChartDomain               `json:"overview_chart"`
+	ObservationChart    ChartDomain               `json:"observation_chart"`
+	CalendarChart       ChartDomain               `json:"calendar_chart"`
 }
 
 type CurrentOccupancy struct {
@@ -53,6 +57,8 @@ type Selection struct {
 	Month         string   `json:"month"`
 	Cohort        string   `json:"cohort"`
 	SelectedDate  string   `json:"selected_date"`
+	AnalysisStart string   `json:"analysis_start"`
+	AnalysisEnd   string   `json:"analysis_end"`
 	ServiceGroups []string `json:"service_groups"`
 	ShowSum       bool     `json:"show_sum"`
 }

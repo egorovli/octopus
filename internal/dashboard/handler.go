@@ -62,7 +62,7 @@ func (h *Handler) serveDashboard(response http.ResponseWriter, request *http.Req
 		writeJSONError(response, http.StatusRequestURITooLong, "query is too long")
 		return
 	}
-	allowed := map[string]bool{"month": true, "cohort": true, "selected_date": true, "group": true, "show_sum": true}
+	allowed := map[string]bool{"month": true, "cohort": true, "selected-date": true, "analysis-start": true, "analysis-end": true, "group": true, "show-sum": true}
 	for key, values := range request.URL.Query() {
 		if !allowed[key] || (key != "group" && len(values) != 1) || len(values) == 0 {
 			writeJSONError(response, http.StatusBadRequest, "unsupported or repeated query parameter")
@@ -84,9 +84,9 @@ func (h *Handler) serveDashboard(response http.ResponseWriter, request *http.Req
 		}
 	}
 	showSum := false
-	if parameters.Has("show_sum") {
-		if parameters.Get("show_sum") != "1" {
-			writeJSONError(response, http.StatusBadRequest, "show_sum must be 1")
+	if parameters.Has("show-sum") {
+		if parameters.Get("show-sum") != "1" {
+			writeJSONError(response, http.StatusBadRequest, "show-sum must be 1")
 			return
 		}
 		showSum = true
@@ -94,7 +94,9 @@ func (h *Handler) serveDashboard(response http.ResponseWriter, request *http.Req
 	view, err := h.service.View(request.Context(), Query{
 		Month:                 parameters.Get("month"),
 		Cohort:                parameters.Get("cohort"),
-		SelectedDate:          parameters.Get("selected_date"),
+		SelectedDate:          parameters.Get("selected-date"),
+		AnalysisStart:         parameters.Get("analysis-start"),
+		AnalysisEnd:           parameters.Get("analysis-end"),
 		ServiceGroups:         groups,
 		ServiceGroupsProvided: groupsProvided,
 		ShowSum:               showSum,

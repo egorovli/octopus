@@ -112,6 +112,14 @@ func (s *Service) View(ctx context.Context, query Query) (ViewModel, error) {
 	if err != nil {
 		return ViewModel{}, err
 	}
+	analysisStart, analysisEnd, err := resolveAnalysisRange(requested, observedDates)
+	if err != nil {
+		return ViewModel{}, err
+	}
+	if !analysisStart.IsZero() {
+		selection.AnalysisStart = analysisStart.Format("2006-01-02")
+		selection.AnalysisEnd = analysisEnd.Format("2006-01-02")
+	}
 	selection.ServiceGroups = selectedGroups
 	selection.ShowSum = requested.showSum && len(selectedGroups) >= 2
 
@@ -124,7 +132,9 @@ func (s *Service) View(ctx context.Context, query Query) (ViewModel, error) {
 		ServiceGroups:       []ServiceGroupView{},
 		Calendar:            []CalendarDay{},
 		SelectedDay:         []ServiceGroupSelectedDay{},
-		Chart:               ChartDomain{StartMinute: 0, EndMinute: 24 * 60, YMaximum: 10},
+		OverviewChart:       defaultChartDomain(),
+		ObservationChart:    defaultChartDomain(),
+		CalendarChart:       calendarChartDomain(days),
 	}
 	for _, group := range serviceGroupIDs {
 		view.ServiceGroups = append(view.ServiceGroups, ServiceGroupView{
@@ -147,19 +157,20 @@ func (s *Service) View(ctx context.Context, query Query) (ViewModel, error) {
 	}
 
 	for index := range view.ServiceGroups {
-		profile, cohortDays := aggregateProfile(days, selectedDate, selection.Cohort, []string{view.ServiceGroups[index].ID})
+		profile, cohortDays := aggregateProfile(days, analysisStart, analysisEnd, selection.Cohort, []string{view.ServiceGroups[index].ID})
 		view.ServiceGroups[index].Aggregate = profile
 		view.ServiceGroups[index].CohortDayCount = cohortDays
 	}
 	view.Calendar = s.calendarDays(days, selection, today, serviceGroupIDs)
 	view.SelectedDay = s.selectedDay(days[selection.SelectedDate], serviceGroupIDs)
 	if view.Sum != nil {
-		aggregate, cohortDays := aggregateProfile(days, selectedDate, selection.Cohort, selectedGroups)
+		aggregate, cohortDays := aggregateProfile(days, analysisStart, analysisEnd, selection.Cohort, selectedGroups)
 		view.Sum.CohortDayCount = cohortDays
 		view.Sum.Aggregate = aggregate
 		view.Sum.SelectedDay = s.combinedSelectedDay(days[selection.SelectedDate], selectedGroups)
 	}
-	view.Chart = chartDomain(view.ServiceGroups, view.SelectedDay, selectedGroups, view.Sum, selection.ShowSum)
+	view.OverviewChart = chartDomain(view.ServiceGroups, view.SelectedDay, selectedGroups, view.Sum, selection.ShowSum, true, false)
+	view.ObservationChart = chartDomain(view.ServiceGroups, view.SelectedDay, selectedGroups, view.Sum, selection.ShowSum, false, true)
 	return view, nil
 }
 
@@ -167,11 +178,12 @@ type validatedQuery struct {
 	month                 *time.Time
 	cohort                string
 	selectedDate          *time.Time
+	analysisStart         *time.Time
+	analysisEnd           *time.Time
 	serviceGroups         []string
 	serviceGroupsProvided bool
 	showSum               bool
 	explicitMonth         bool
-	explicitCohort        bool
 	explicitDate          bool
 }
 
@@ -195,22 +207,38 @@ func (s *Service) validateQuery(query Query) (validatedQuery, error) {
 			return validatedQuery{}, &ValidationError{Message: "unsupported cohort"}
 		}
 		result.cohort = query.Cohort
-		result.explicitCohort = true
 	}
 	if query.SelectedDate != "" {
 		selectedDate, err := time.ParseInLocation("2006-01-02", query.SelectedDate, s.localLocation)
 		if err != nil || selectedDate.Format("2006-01-02") != query.SelectedDate {
-			return validatedQuery{}, &ValidationError{Message: "selected_date must use YYYY-MM-DD"}
+			return validatedQuery{}, &ValidationError{Message: "selected-date must use YYYY-MM-DD"}
 		}
 		selectedDate = localMidnight(selectedDate, s.localLocation)
 		result.selectedDate = &selectedDate
 		result.explicitDate = true
 	}
 	if result.month != nil && result.selectedDate != nil && result.month.Format("2006-01") != result.selectedDate.Format("2006-01") {
-		return validatedQuery{}, &ValidationError{Message: "selected_date must belong to month"}
+		return validatedQuery{}, &ValidationError{Message: "selected-date must belong to month"}
 	}
-	if result.cohort != "" && result.selectedDate != nil && !cohortMatches(result.cohort, result.selectedDate.Weekday()) {
-		return validatedQuery{}, &ValidationError{Message: "selected_date does not match cohort"}
+	if (query.AnalysisStart == "") != (query.AnalysisEnd == "") {
+		return validatedQuery{}, &ValidationError{Message: "analysis-start and analysis-end must be provided together"}
+	}
+	if query.AnalysisStart != "" {
+		analysisStart, err := time.ParseInLocation("2006-01-02", query.AnalysisStart, s.localLocation)
+		if err != nil || analysisStart.Format("2006-01-02") != query.AnalysisStart {
+			return validatedQuery{}, &ValidationError{Message: "analysis-start must use YYYY-MM-DD"}
+		}
+		analysisEnd, err := time.ParseInLocation("2006-01-02", query.AnalysisEnd, s.localLocation)
+		if err != nil || analysisEnd.Format("2006-01-02") != query.AnalysisEnd {
+			return validatedQuery{}, &ValidationError{Message: "analysis-end must use YYYY-MM-DD"}
+		}
+		analysisStart = localMidnight(analysisStart, s.localLocation)
+		analysisEnd = localMidnight(analysisEnd, s.localLocation)
+		if analysisStart.After(analysisEnd) {
+			return validatedQuery{}, &ValidationError{Message: "analysis-start must not be after analysis-end"}
+		}
+		result.analysisStart = &analysisStart
+		result.analysisEnd = &analysisEnd
 	}
 	return result, nil
 }
@@ -345,7 +373,7 @@ func (s *Service) resolveSelection(
 	selection := Selection{Month: defaultMonth, Cohort: query.cohort}
 	if len(observedDates) == 0 {
 		if query.explicitDate {
-			return Selection{}, time.Time{}, &ValidationError{Message: "selected_date has no occupancy data"}
+			return Selection{}, time.Time{}, &ValidationError{Message: "selected-date has no occupancy data"}
 		}
 		if selection.Cohort == "" {
 			selection.Cohort = dayTypeCohort(today.Weekday())
@@ -357,10 +385,10 @@ func (s *Service) resolveSelection(
 		key := query.selectedDate.Format("2006-01-02")
 		day := days[key]
 		if !dayHasData(day) {
-			return Selection{}, time.Time{}, &ValidationError{Message: "selected_date has no occupancy data"}
+			return Selection{}, time.Time{}, &ValidationError{Message: "selected-date has no occupancy data"}
 		}
 		if query.selectedDate.After(today) {
-			return Selection{}, time.Time{}, &ValidationError{Message: "selected_date cannot be in the future"}
+			return Selection{}, time.Time{}, &ValidationError{Message: "selected-date cannot be in the future"}
 		}
 		if selection.Cohort == "" {
 			selection.Cohort = dayTypeCohort(query.selectedDate.Weekday())
@@ -377,24 +405,38 @@ func (s *Service) resolveSelection(
 			upperBound = today
 		}
 	}
-	if selection.Cohort != "" {
-		candidate := latestMatchingDate(observedDates, upperBound, selection.Cohort)
-		if candidate.IsZero() {
-			return selection, time.Time{}, nil
-		}
-		selection.Month = candidate.Format("2006-01")
-		selection.SelectedDate = candidate.Format("2006-01-02")
-		return selection, candidate, nil
-	}
-
 	candidate := latestMatchingDate(observedDates, upperBound, "all")
 	if candidate.IsZero() {
 		return Selection{}, time.Time{}, &ValidationError{Message: "no occupancy data is available before month"}
 	}
 	selection.Month = candidate.Format("2006-01")
 	selection.SelectedDate = candidate.Format("2006-01-02")
-	selection.Cohort = dayTypeCohort(candidate.Weekday())
+	if selection.Cohort == "" {
+		selection.Cohort = dayTypeCohort(candidate.Weekday())
+	}
 	return selection, candidate, nil
+}
+
+func resolveAnalysisRange(query validatedQuery, observedDates []time.Time) (time.Time, time.Time, error) {
+	if len(observedDates) == 0 {
+		if query.analysisStart != nil {
+			return time.Time{}, time.Time{}, &ValidationError{Message: "analysis range requires occupancy data"}
+		}
+		return time.Time{}, time.Time{}, nil
+	}
+	first := observedDates[0]
+	last := observedDates[len(observedDates)-1]
+	if query.analysisStart != nil {
+		if query.analysisStart.Before(first) || query.analysisEnd.After(last) {
+			return time.Time{}, time.Time{}, &ValidationError{Message: "analysis range must stay within available history"}
+		}
+		return *query.analysisStart, *query.analysisEnd, nil
+	}
+	start := last.AddDate(0, 0, -(ComparisonDays - 1))
+	if start.Before(first) {
+		start = first
+	}
+	return start, last, nil
 }
 
 func (s *Service) currentOccupancy(polls []store.PollObservation, groups []string, now time.Time) CurrentOccupancy {
@@ -428,12 +470,11 @@ func (s *Service) currentOccupancy(polls []store.PollObservation, groups []strin
 	return current
 }
 
-func aggregateProfile(days map[string]*dayData, selectedDate time.Time, cohort string, groups []string) ([]AggregatePoint, int) {
-	start := selectedDate.AddDate(0, 0, -ComparisonDays)
+func aggregateProfile(days map[string]*dayData, analysisStart time.Time, analysisEnd time.Time, cohort string, groups []string) ([]AggregatePoint, int) {
 	bucketValues := make(map[int][]float64)
 	cohortDays := 0
 	for _, day := range days {
-		if day.date.Before(start) || !day.date.Before(selectedDate) || !cohortMatches(cohort, day.date.Weekday()) {
+		if day.date.Before(analysisStart) || day.date.After(analysisEnd) || !cohortMatches(cohort, day.date.Weekday()) {
 			continue
 		}
 		contributed := false
@@ -499,7 +540,7 @@ func (s *Service) calendarDays(days map[string]*dayData, selection Selection, to
 		entry := CalendarDay{
 			Date:       key,
 			Weekday:    weekdayToken(date.Weekday()),
-			Selectable: dayHasData(day) && !date.After(today) && cohortMatches(selection.Cohort, date.Weekday()),
+			Selectable: dayHasData(day) && !date.After(today),
 			Groups:     []CalendarGroup{},
 		}
 		if day != nil {
@@ -597,6 +638,8 @@ func chartDomain(
 	active []string,
 	sum *CombinedSeries,
 	showSum bool,
+	includeAggregates bool,
+	includeObservations bool,
 ) ChartDomain {
 	activeSet := make(map[string]struct{}, len(active))
 	for _, group := range active {
@@ -629,22 +672,30 @@ func chartDomain(
 			maximumPeople = math.Max(maximumPeople, float64(*point.PeopleCount))
 		}
 	}
-	for _, group := range groups {
-		if _, ok := activeSet[group.ID]; ok {
-			includeAggregate(group.Aggregate)
+	if includeAggregates {
+		for _, group := range groups {
+			if _, ok := activeSet[group.ID]; ok {
+				includeAggregate(group.Aggregate)
+			}
 		}
 	}
-	for _, group := range selected {
-		if _, ok := activeSet[group.ServiceGroup]; ok {
-			includeSelected(group.Points)
+	if includeObservations {
+		for _, group := range selected {
+			if _, ok := activeSet[group.ServiceGroup]; ok {
+				includeSelected(group.Points)
+			}
 		}
 	}
 	if showSum && sum != nil {
-		includeAggregate(sum.Aggregate)
-		includeSelected(sum.SelectedDay)
+		if includeAggregates {
+			includeAggregate(sum.Aggregate)
+		}
+		if includeObservations {
+			includeSelected(sum.SelectedDay)
+		}
 	}
 	if minimumMinute > maximumMinute {
-		return ChartDomain{StartMinute: 0, EndMinute: 24 * 60, YMaximum: 10}
+		return defaultChartDomain()
 	}
 	start := max(0, minimumMinute/60*60)
 	end := min(24*60, int(math.Ceil(float64(maximumMinute)/60))*60)
@@ -656,6 +707,32 @@ func chartDomain(
 		EndMinute:   end,
 		YMaximum:    math.Max(10, math.Ceil(maximumPeople/10)*10),
 	}
+}
+
+func defaultChartDomain() ChartDomain {
+	return ChartDomain{StartMinute: 0, EndMinute: 24 * 60, YMaximum: 10}
+}
+
+func calendarChartDomain(days map[string]*dayData) ChartDomain {
+	minimumMinute := 24 * 60
+	maximumMinute := 0
+	for _, day := range days {
+		for _, group := range day.groups {
+			for minute := range group.bucketMedians {
+				minimumMinute = min(minimumMinute, minute)
+				maximumMinute = max(maximumMinute, minute)
+			}
+		}
+	}
+	if minimumMinute > maximumMinute {
+		return defaultChartDomain()
+	}
+	start := max(0, minimumMinute/60*60)
+	end := min(24*60, int(math.Ceil(float64(maximumMinute)/60))*60)
+	if end-start < 60 {
+		end = min(24*60, start+60)
+	}
+	return ChartDomain{StartMinute: start, EndMinute: end, YMaximum: 10}
 }
 
 func calendarMaximum(days map[string]*dayData, group string) float64 {

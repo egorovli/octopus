@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -35,7 +36,7 @@ func TestDashboardHandlerBuildsMultiGroupViewFromSQLite(t *testing.T) {
 	fixture.saveCounts(selected.Add(8*time.Hour+10*time.Minute), map[string]int64{"BASEN": 12, "SAUNA": 3})
 
 	view := fixture.getView("/api/v1/dashboard")
-	if view.Selection.Month != "2026-08" || view.Selection.Cohort != "weekday" || view.Selection.SelectedDate != "2026-08-10" {
+	if view.Selection.Month != "2026-08" || view.Selection.Cohort != "weekday" || view.Selection.SelectedDate != "2026-08-10" || view.Selection.AnalysisStart != "2026-07-20" || view.Selection.AnalysisEnd != "2026-08-10" {
 		t.Fatalf("selection = %+v", view.Selection)
 	}
 	if !reflect.DeepEqual(view.Selection.ServiceGroups, []string{"BASEN", "SAUNA"}) {
@@ -45,11 +46,11 @@ func TestDashboardHandlerBuildsMultiGroupViewFromSQLite(t *testing.T) {
 	if basen == nil || basen.Current.PeopleCount == nil || *basen.Current.PeopleCount != 12 || basen.Current.Freshness != "fresh" {
 		t.Fatalf("BASEN = %+v", basen)
 	}
-	if basen.CohortDayCount != 3 {
-		t.Fatalf("BASEN cohort days = %d, want 3", basen.CohortDayCount)
+	if basen.CohortDayCount != 4 {
+		t.Fatalf("BASEN cohort days = %d, want 4", basen.CohortDayCount)
 	}
 	point := aggregateAt(basen.Aggregate, 8*60)
-	if point == nil || point.Median == nil || *point.Median != 20 || point.P10 == nil || *point.P10 != 12 || point.P90 == nil || *point.P90 != 28 {
+	if point == nil || point.Median == nil || *point.Median != 15 || point.P10 == nil || math.Abs(*point.P10-7.2) > 0.001 || point.P90 == nil || math.Abs(*point.P90-27) > 0.001 {
 		t.Fatalf("08:00 aggregate = %+v", point)
 	}
 	selectedBasen := selectedGroupAt(view.SelectedDay, "BASEN")
@@ -73,12 +74,18 @@ func TestDashboardHandlerBuildsMultiGroupViewFromSQLite(t *testing.T) {
 	if basen.CalendarMaximumPeople != 40 {
 		t.Fatalf("BASEN calendar maximum = %v, want 40", basen.CalendarMaximumPeople)
 	}
-	if view.Chart.YMaximum != 40 || view.Chart.StartMinute != 8*60 || view.Chart.EndMinute != 20*60 {
-		t.Fatalf("chart domain = %+v", view.Chart)
+	if view.OverviewChart.YMaximum != 40 || view.OverviewChart.StartMinute != 8*60 || view.OverviewChart.EndMinute != 20*60 {
+		t.Fatalf("overview chart domain = %+v", view.OverviewChart)
+	}
+	if view.ObservationChart.YMaximum != 20 || view.ObservationChart.StartMinute != 8*60 || view.ObservationChart.EndMinute != 9*60 {
+		t.Fatalf("observation chart domain = %+v", view.ObservationChart)
+	}
+	if view.CalendarChart.StartMinute != 8*60 || view.CalendarChart.EndMinute != 20*60 {
+		t.Fatalf("calendar chart domain = %+v", view.CalendarChart)
 	}
 }
 
-func TestDashboardAllowsCohortWithoutAnObservedDay(t *testing.T) {
+func TestDashboardKeepsObservationWhenAnalysisCohortHasNoMatchingDay(t *testing.T) {
 	t.Parallel()
 
 	fixture := newDashboardFixture(t, 5*time.Minute)
@@ -86,7 +93,7 @@ func TestDashboardAllowsCohortWithoutAnObservedDay(t *testing.T) {
 	fixture.saveCounts(fixture.localDate(2026, time.August, 10).Add(8*time.Hour), map[string]int64{"BASEN": 4, "SAUNA": 1})
 
 	response := httptest.NewRecorder()
-	fixture.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/dashboard?month=2026-08&cohort=tue&group=BASEN&group=SAUNA&show_sum=1", nil))
+	fixture.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/dashboard?month=2026-08&cohort=tue&group=BASEN&group=SAUNA&show-sum=1", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body = %s", response.Code, http.StatusOK, response.Body.String())
 	}
@@ -94,7 +101,7 @@ func TestDashboardAllowsCohortWithoutAnObservedDay(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&view); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if view.Selection.Month != "2026-08" || view.Selection.Cohort != "tue" || view.Selection.SelectedDate != "" {
+	if view.Selection.Month != "2026-08" || view.Selection.Cohort != "tue" || view.Selection.SelectedDate != "2026-08-10" || view.Selection.AnalysisStart != "2026-08-10" || view.Selection.AnalysisEnd != "2026-08-10" {
 		t.Fatalf("selection = %+v", view.Selection)
 	}
 	if !reflect.DeepEqual(groupIDs(view.ServiceGroups), []string{"BASEN", "SAUNA"}) {
@@ -103,11 +110,15 @@ func TestDashboardAllowsCohortWithoutAnObservedDay(t *testing.T) {
 	if !view.Selection.ShowSum || view.Sum == nil || view.Sum.Current.PeopleCount == nil || *view.Sum.Current.PeopleCount != 5 {
 		t.Fatalf("sum = %+v; selection = %+v", view.Sum, view.Selection)
 	}
-	if len(view.Sum.Aggregate) != 0 || len(view.Sum.SelectedDay) != 0 {
-		t.Fatalf("empty cohort sum series = %+v", view.Sum)
+	if len(view.Sum.Aggregate) != 96 || view.Sum.CohortDayCount != 0 || len(view.Sum.SelectedDay) != 1 || view.Sum.SelectedDay[0].PeopleCount == nil || *view.Sum.SelectedDay[0].PeopleCount != 5 {
+		t.Fatalf("decoupled sum series = %+v", view.Sum)
 	}
-	if len(view.Calendar) != 0 || len(view.SelectedDay) != 0 || view.Chart.YMaximum != 10 {
-		t.Fatalf("empty cohort view = %+v", view)
+	if len(view.Calendar) != 31 || len(view.SelectedDay) != 2 || view.OverviewChart.YMaximum != 10 || view.ObservationChart.YMaximum != 10 {
+		t.Fatalf("decoupled cohort view = %+v", view)
+	}
+	day := calendarAt(view.Calendar, "2026-08-10")
+	if day == nil || !day.Selectable {
+		t.Fatalf("calendar day = %+v, want independently selectable", day)
 	}
 }
 
@@ -129,7 +140,7 @@ func TestDashboardDiscoversGroupsAndBuildsStrictSum(t *testing.T) {
 	fixture.saveCounts(selected.Add(8*time.Hour), map[string]int64{"BASEN": 5, "SAUNA": 2, "NEW_SERVICE_42": 9})
 	fixture.saveCounts(selected.Add(8*time.Hour+5*time.Minute), map[string]int64{"BASEN": 6, "NEW_SERVICE_42": 10})
 
-	view := fixture.getView("/api/v1/dashboard?cohort=all&group=BASEN&group=SAUNA&show_sum=1")
+	view := fixture.getView("/api/v1/dashboard?cohort=all&group=BASEN&group=SAUNA&show-sum=1")
 	if !reflect.DeepEqual(groupIDs(view.ServiceGroups), []string{"BASEN", "SAUNA", "NEW_SERVICE_42"}) {
 		t.Fatalf("discovered groups = %v", groupIDs(view.ServiceGroups))
 	}
@@ -142,8 +153,8 @@ func TestDashboardDiscoversGroupsAndBuildsStrictSum(t *testing.T) {
 	}
 	basenPoint := aggregateAt(serviceGroupAt(view.ServiceGroups, "BASEN").Aggregate, 8*60)
 	saunaPoint := aggregateAt(serviceGroupAt(view.ServiceGroups, "SAUNA").Aggregate, 8*60)
-	if basenPoint.Median == nil || saunaPoint.Median == nil || *basenPoint.Median+*saunaPoint.Median != 200 {
-		t.Fatalf("independent medians = %+v/%+v, want sum 200 distinct from combined median", basenPoint, saunaPoint)
+	if basenPoint.Median == nil || saunaPoint.Median == nil || *basenPoint.Median+*saunaPoint.Median == *sumPoint.Median {
+		t.Fatalf("independent medians = %+v/%+v, want their sum distinct from combined median %+v", basenPoint, saunaPoint, sumPoint)
 	}
 	if len(view.Sum.SelectedDay) != 2 || view.Sum.SelectedDay[0].PeopleCount == nil || *view.Sum.SelectedDay[0].PeopleCount != 7 || view.Sum.SelectedDay[1].PeopleCount != nil {
 		t.Fatalf("selected-day strict sum = %+v", view.Sum.SelectedDay)
@@ -152,9 +163,62 @@ func TestDashboardDiscoversGroupsAndBuildsStrictSum(t *testing.T) {
 		t.Fatalf("current strict sum = %+v, want latest synchronized total", view.Sum.Current)
 	}
 
-	off := fixture.getView("/api/v1/dashboard?group=&show_sum=1")
-	if len(off.Selection.ServiceGroups) != 0 || off.Selection.ShowSum || off.Sum != nil || off.Chart.YMaximum != 10 {
+	off := fixture.getView("/api/v1/dashboard?group=&show-sum=1")
+	if len(off.Selection.ServiceGroups) != 0 || off.Selection.ShowSum || off.Sum != nil || off.OverviewChart.YMaximum != 10 || off.ObservationChart.YMaximum != 10 {
 		t.Fatalf("all-off view = %+v", off)
+	}
+}
+
+func TestDashboardAnalysisRangeIsInclusiveAndIndependentFromSelectedDate(t *testing.T) {
+	t.Parallel()
+
+	fixture := newDashboardFixtureAt(t, 12*time.Hour, time.Date(2026, time.August, 12, 12, 0, 0, 0, time.UTC))
+	defer fixture.database.Close()
+	fixture.saveCount(fixture.localDate(2026, time.August, 8).Add(8*time.Hour), 80)
+	fixture.saveCount(fixture.localDate(2026, time.August, 10).Add(8*time.Hour), 10)
+	fixture.saveCount(fixture.localDate(2026, time.August, 11).Add(8*time.Hour), 20)
+
+	oneDay := fixture.getView("/api/v1/dashboard?month=2026-08&selected-date=2026-08-11&cohort=weekday&analysis-start=2026-08-10&analysis-end=2026-08-10")
+	oneDayPoint := aggregateAt(serviceGroupAt(oneDay.ServiceGroups, "BASEN").Aggregate, 8*60)
+	selected := selectedGroupAt(oneDay.SelectedDay, "BASEN")
+	if oneDayPoint == nil || oneDayPoint.Median == nil || *oneDayPoint.Median != 10 || oneDayPoint.ContributingDays != 1 {
+		t.Fatalf("one-day inclusive aggregate = %+v", oneDayPoint)
+	}
+	if selected == nil || len(selected.Points) != 1 || selected.Points[0].PeopleCount == nil || *selected.Points[0].PeopleCount != 20 {
+		t.Fatalf("selected observation = %+v", selected)
+	}
+	if day := calendarAt(oneDay.Calendar, "2026-08-08"); day == nil || !day.Selectable {
+		t.Fatalf("weekend calendar day = %+v, want selectable under weekday analysis", day)
+	}
+
+	twoDays := fixture.getView("/api/v1/dashboard?month=2026-08&selected-date=2026-08-11&cohort=weekday&analysis-start=2026-08-10&analysis-end=2026-08-11")
+	twoDayPoint := aggregateAt(serviceGroupAt(twoDays.ServiceGroups, "BASEN").Aggregate, 8*60)
+	if twoDayPoint == nil || twoDayPoint.Median == nil || *twoDayPoint.Median != 15 || twoDayPoint.ContributingDays != 2 {
+		t.Fatalf("two-day inclusive aggregate = %+v", twoDayPoint)
+	}
+	if !reflect.DeepEqual(oneDay.SelectedDay, twoDays.SelectedDay) || oneDay.ObservationChart != twoDays.ObservationChart {
+		t.Fatalf("observation changed with analysis range: one=%+v/%+v two=%+v/%+v", oneDay.SelectedDay, oneDay.ObservationChart, twoDays.SelectedDay, twoDays.ObservationChart)
+	}
+
+	weekendObservation := fixture.getView("/api/v1/dashboard?month=2026-08&selected-date=2026-08-08&cohort=weekday&analysis-start=2026-08-10&analysis-end=2026-08-11")
+	if weekendObservation.Selection.SelectedDate != "2026-08-08" || weekendObservation.Selection.Cohort != "weekday" {
+		t.Fatalf("independent selection = %+v", weekendObservation.Selection)
+	}
+}
+
+func TestDashboardDefaultsAnalysisToLatestFiftySixCalendarDays(t *testing.T) {
+	t.Parallel()
+
+	fixture := newDashboardFixtureAt(t, 24*time.Hour, time.Date(2026, time.August, 12, 12, 0, 0, 0, time.UTC))
+	defer fixture.database.Close()
+	first := fixture.localDate(2026, time.June, 1)
+	last := fixture.localDate(2026, time.August, 10)
+	fixture.saveCount(first.Add(8*time.Hour), 1)
+	fixture.saveCount(last.Add(8*time.Hour), 2)
+
+	view := fixture.getView("/api/v1/dashboard")
+	if view.Selection.AnalysisStart != "2026-06-16" || view.Selection.AnalysisEnd != "2026-08-10" {
+		t.Fatalf("default analysis range = %s..%s, want latest 56 calendar days", view.Selection.AnalysisStart, view.Selection.AnalysisEnd)
 	}
 }
 
@@ -172,11 +236,16 @@ func TestDashboardHandlerValidatesTheExternalContract(t *testing.T) {
 		status int
 	}{
 		{name: "unknown cohort", method: http.MethodGet, path: "/api/v1/dashboard?cohort=holiday", status: http.StatusBadRequest},
-		{name: "mismatched selected day", method: http.MethodGet, path: "/api/v1/dashboard?month=2026-07&selected_date=2026-08-10", status: http.StatusBadRequest},
+		{name: "mismatched selected day", method: http.MethodGet, path: "/api/v1/dashboard?month=2026-07&selected-date=2026-08-10", status: http.StatusBadRequest},
 		{name: "repeated scalar parameter", method: http.MethodGet, path: "/api/v1/dashboard?cohort=all&cohort=weekday", status: http.StatusBadRequest},
 		{name: "unknown group", method: http.MethodGet, path: "/api/v1/dashboard?group=UNKNOWN", status: http.StatusBadRequest},
 		{name: "mixed empty group", method: http.MethodGet, path: "/api/v1/dashboard?group=&group=BASEN", status: http.StatusBadRequest},
-		{name: "invalid sum flag", method: http.MethodGet, path: "/api/v1/dashboard?show_sum=true", status: http.StatusBadRequest},
+		{name: "invalid sum flag", method: http.MethodGet, path: "/api/v1/dashboard?show-sum=true", status: http.StatusBadRequest},
+		{name: "partial analysis range", method: http.MethodGet, path: "/api/v1/dashboard?analysis-start=2026-08-10", status: http.StatusBadRequest},
+		{name: "reversed analysis range", method: http.MethodGet, path: "/api/v1/dashboard?analysis-start=2026-08-10&analysis-end=2026-08-09", status: http.StatusBadRequest},
+		{name: "analysis outside history", method: http.MethodGet, path: "/api/v1/dashboard?analysis-start=2026-08-09&analysis-end=2026-08-10", status: http.StatusBadRequest},
+		{name: "legacy selected date spelling", method: http.MethodGet, path: "/api/v1/dashboard?selected_date=2026-08-10", status: http.StatusBadRequest},
+		{name: "legacy sum spelling", method: http.MethodGet, path: "/api/v1/dashboard?show_sum=1", status: http.StatusBadRequest},
 		{name: "unknown parameter", method: http.MethodGet, path: "/api/v1/dashboard?from=2020-01-01", status: http.StatusBadRequest},
 		{name: "write method", method: http.MethodPost, path: "/api/v1/dashboard", status: http.StatusMethodNotAllowed},
 		{name: "legacy health route", method: http.MethodGet, path: "/healthz", status: http.StatusNotFound},
@@ -208,7 +277,7 @@ func TestDashboardHandlerServesSelfContainedShellAndHealth(t *testing.T) {
 	if !strings.Contains(body, "/assets/d3.min.js") || strings.Contains(body, "https://") || strings.Contains(body, "http://") {
 		t.Fatalf("shell does not use only embedded assets: %s", body)
 	}
-	if !strings.Contains(body, "/assets/app.css?v=137ee96760d0") || !strings.Contains(body, "/assets/app.js?v=5eb6cf63c72d") {
+	if !strings.Contains(body, "/assets/app.css?v=0122f8bd2fb7") || !strings.Contains(body, "/assets/app.js?v=d3da78ab96c0") {
 		t.Fatalf("shell does not cache-bust release assets: %s", body)
 	}
 	if !strings.Contains(response.Header().Get("Content-Security-Policy"), "default-src 'self'") {
@@ -258,7 +327,7 @@ func TestDashboardViewMarksStaleCurrentAndPreservesHistoricalSelection(t *testin
 	oldDate := fixture.localDate(2026, time.July, 10)
 	fixture.saveCount(oldDate.Add(10*time.Hour), 0)
 
-	view := fixture.getView("/api/v1/dashboard?month=2026-07&cohort=weekday&selected_date=2026-07-10")
+	view := fixture.getView("/api/v1/dashboard?month=2026-07&cohort=weekday&selected-date=2026-07-10")
 	current := serviceGroupAt(view.ServiceGroups, "BASEN").Current
 	if current.PeopleCount == nil || *current.PeopleCount != 0 || current.Freshness != "stale" {
 		t.Fatalf("current = %+v", current)
@@ -280,7 +349,7 @@ func TestDashboardCoverageUsesWarsawDSTDayLength(t *testing.T) {
 		}
 	}
 	for _, date := range []string{"2026-03-29", "2026-10-25"} {
-		view := fixture.getView("/api/v1/dashboard?month=" + date[:7] + "&cohort=sun&selected_date=" + date)
+		view := fixture.getView("/api/v1/dashboard?month=" + date[:7] + "&cohort=sun&selected-date=" + date)
 		day := calendarAt(view.Calendar, date)
 		if day == nil || !day.Complete || day.PollCoverage != 1 {
 			t.Fatalf("%s calendar day = %+v, want complete 100%% coverage", date, day)

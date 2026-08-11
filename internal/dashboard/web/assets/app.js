@@ -72,12 +72,14 @@
     const query = new URLSearchParams();
     if (selection.month) query.set("month", selection.month);
     if (selection.cohort) query.set("cohort", selection.cohort);
-    if (selection.selected_date) query.set("selected_date", selection.selected_date);
+    if (selection.selected_date) query.set("selected-date", selection.selected_date);
+    if (selection.analysis_start) query.set("analysis-start", selection.analysis_start);
+    if (selection.analysis_end) query.set("analysis-end", selection.analysis_end);
     if (selection.service_groups_provided) {
       if (selection.service_groups.length === 0) query.append("group", "");
       else selection.service_groups.forEach((group) => query.append("group", group));
     }
-    if (selection.show_sum) query.set("show_sum", "1");
+    if (selection.show_sum) query.set("show-sum", "1");
     return query;
   }
 
@@ -88,10 +90,12 @@
     return {
       month: query.get("month") || "",
       cohort: query.get("cohort") || "",
-      selected_date: query.get("selected_date") || "",
+      selected_date: query.get("selected-date") || "",
+      analysis_start: query.get("analysis-start") || "",
+      analysis_end: query.get("analysis-end") || "",
       service_groups: explicitEmpty ? [] : groupValues.filter(Boolean),
       service_groups_provided: groupValues.length > 0,
-      show_sum: query.get("show_sum") === "1",
+      show_sum: query.get("show-sum") === "1",
     };
   }
 
@@ -101,10 +105,12 @@
 
   function syncURL(selection, mode) {
     const query = new URLSearchParams({ month: selection.month, cohort: selection.cohort });
-    if (selection.selected_date) query.set("selected_date", selection.selected_date);
+    if (selection.selected_date) query.set("selected-date", selection.selected_date);
+    if (selection.analysis_start) query.set("analysis-start", selection.analysis_start);
+    if (selection.analysis_end) query.set("analysis-end", selection.analysis_end);
     if (selection.service_groups.length === 0) query.append("group", "");
     else selection.service_groups.forEach((group) => query.append("group", group));
-    if (selection.show_sum) query.set("show_sum", "1");
+    if (selection.show_sum) query.set("show-sum", "1");
     const url = `${window.location.pathname}?${query}`;
     const current = `${window.location.pathname}${window.location.search}`;
     if (mode === "push" && url !== current) window.history.pushState(null, "", url);
@@ -128,7 +134,6 @@
       <main class="dashboard-shell">
         ${renderHeader(view)}
         ${renderServiceControls(view)}
-        ${renderCohortBar(view)}
         ${hasHistory ? renderDataPanels(view, active) : renderNoData(view)}
         ${renderStatusBar(view)}
       </main>`;
@@ -178,13 +183,27 @@
       </button>`;
   }
 
-  function renderCohortBar(view) {
+  function renderAnalysisControls(view) {
     const dayCount = maximumCohortDayCount(view);
+    const sampleClass = dayCount < 3 ? " is-warning" : "";
     return `
-      <section class="cohort-bar" aria-label="Сравнение по дням">
-        <span class="control-label">СРАВНЕНИЕ ПО ДНЯМ</span>
-        <div class="cohort-chips">${COHORTS.map((item) => cohortButton(item, view.selection.cohort)).join("")}</div>
-        <div class="cohort-summary"><strong>${escapeHTML(cohortLabel(view.selection.cohort))}</strong><span>${dayCount} ${pluralDays(dayCount)}</span></div>
+      <section class="analysis-toolbar" aria-label="Параметры типичной загрузки">
+        <div class="analysis-group analysis-cohort-group">
+          <span class="control-label">КАКИЕ ДНИ</span>
+          <div class="cohort-chips">${COHORTS.map((item) => cohortButton(item, view.selection.cohort)).join("")}</div>
+        </div>
+        <div class="analysis-group analysis-range-group">
+          <span class="control-label">ПЕРИОД АНАЛИЗА · ВКЛЮЧИТЕЛЬНО</span>
+          <div class="analysis-date-fields">
+            <label><span>С</span><input type="date" data-analysis-start value="${view.selection.analysis_start}" min="${view.available.first_date}" max="${view.available.last_date}" aria-label="Начало периода анализа"></label>
+            <span class="date-separator">—</span>
+            <label><span>ПО</span><input type="date" data-analysis-end value="${view.selection.analysis_end}" min="${view.available.first_date}" max="${view.available.last_date}" aria-label="Конец периода анализа"></label>
+          </div>
+        </div>
+        <div class="analysis-summary${sampleClass}">
+          <strong>${escapeHTML(cohortLabel(view.selection.cohort))} · ${formatDateShort(view.selection.analysis_start)}—${formatDateShort(view.selection.analysis_end)}</strong>
+          <span>${dayCount} ${pluralDays(dayCount)}${analysisSampleNote(dayCount)}</span>
+        </div>
       </section>`;
   }
 
@@ -196,6 +215,7 @@
     return `
       <section class="panel overview-panel">
         ${panelHeader(`TYPICAL PROFILE / MEDIAN / ${cohortLabel(view.selection.cohort)}`, "Типичная загрузка", renderLegend(view, active))}
+        ${renderAnalysisControls(view)}
         ${active.length ? `<div id="overview-chart" class="chart chart-large"></div>` : renderNoGroups()}
       </section>
       <div class="lower-grid">
@@ -259,7 +279,7 @@
     if (!active.length) return "";
     const width = 100;
     const height = 34;
-    const x = d3.scaleLinear().domain([view.chart.start_minute, view.chart.end_minute]).range([0, width]);
+    const x = d3.scaleLinear().domain([view.calendar_chart.start_minute, view.calendar_chart.end_minute]).range([0, width]);
     const definitions = [];
     const areas = [];
     const lines = [];
@@ -317,10 +337,6 @@
   }
 
   function renderNoData(view) {
-    if (view.available.first_date) {
-      const cohort = cohortLabel(view.selection.cohort);
-      return `<section class="panel no-data-state"><span class="kicker">NO MATCHING DAYS</span><h1>${escapeHTML(cohort)} — данных пока нет</h1><p>Фильтр активен. Графики появятся автоматически после первого наблюдённого дня этого типа.</p></section>`;
-    }
     return `<section class="panel no-data-state"><span class="kicker">NO HISTORY</span><h1>Истории пока недостаточно</h1><p>Dashboard появится после первого сохранённого service-group count. Отсутствующая группа не превращается в ноль.</p></section>`;
   }
 
@@ -353,7 +369,19 @@
       load({ ...view.selection, service_groups_provided: true, show_sum: !view.selection.show_sum }, "push");
     });
     app.querySelectorAll("[data-cohort]").forEach((button) => {
-      button.addEventListener("click", () => load({ ...view.selection, cohort: button.dataset.cohort, selected_date: "", service_groups_provided: true }, "push"));
+      button.addEventListener("click", () => load({ ...view.selection, cohort: button.dataset.cohort, service_groups_provided: true }, "push"));
+    });
+    app.querySelectorAll("[data-analysis-start], [data-analysis-end]").forEach((input) => {
+      input.addEventListener("change", () => {
+        let start = app.querySelector("[data-analysis-start]").value;
+        let end = app.querySelector("[data-analysis-end]").value;
+        if (!start || !end) return;
+        if (start > end) {
+          if (input.hasAttribute("data-analysis-start")) end = start;
+          else start = end;
+        }
+        load({ ...view.selection, analysis_start: start, analysis_end: end, service_groups_provided: true }, "push");
+      });
     });
     app.querySelectorAll("[data-date]:not(:disabled)").forEach((button) => {
       button.addEventListener("click", () => load({ ...view.selection, selected_date: button.dataset.date, service_groups_provided: true }, "push"));
@@ -364,7 +392,7 @@
   }
 
   function drawOverview(view, active) {
-    const chart = createChart("#overview-chart", view, 330, 1120, "overview");
+    const chart = createChart("#overview-chart", view.overview_chart, 330, 1120, "overview");
     active.forEach((group) => drawSeriesArea(chart, group.aggregate, "median", groupMeta(group.id).color, `overview-${group.id}`));
     active.forEach((group) => drawSeriesLine(chart, group.aggregate, "median", groupMeta(group.id).color, false));
     if (view.selection.show_sum && view.sum) drawSeriesLine(chart, view.sum.aggregate, "median", "#18212a", true);
@@ -372,7 +400,7 @@
   }
 
   function drawSelectedDay(view, active) {
-    const chart = createChart("#selected-chart", view, 280, 900, "selected");
+    const chart = createChart("#selected-chart", view.observation_chart, 280, 900, "selected");
     active.forEach((group) => {
       const points = selectedGroup(view, group.id)?.points || [];
       drawSeriesArea(chart, points, "people_count", groupMeta(group.id).color, `selected-${group.id}`);
@@ -382,21 +410,21 @@
     wireChartTooltip(chart, (minute) => selectedTooltip(view, active, minute));
   }
 
-  function createChart(selector, view, height, width, key) {
+  function createChart(selector, domain, height, width, key) {
     const margin = { top: 18, right: 24, bottom: 38, left: 44 };
-    const x = d3.scaleLinear().domain([view.chart.start_minute, view.chart.end_minute]).range([margin.left, width - margin.right]);
-    const y = d3.scaleLinear().domain([0, view.chart.y_maximum]).nice().range([height - margin.bottom, margin.top]);
+    const x = d3.scaleLinear().domain([domain.start_minute, domain.end_minute]).range([margin.left, width - margin.right]);
+    const y = d3.scaleLinear().domain([0, domain.y_maximum]).nice().range([height - margin.bottom, margin.top]);
     const svg = d3.select(selector).append("svg").attr("viewBox", `0 0 ${width} ${height}`).attr("role", "img").attr("aria-label", "График загруженности по времени");
     const defs = svg.append("defs");
     const clipId = `clip-${key}`;
     defs.append("clipPath").attr("id", clipId).append("rect").attr("x", margin.left).attr("y", margin.top).attr("width", width - margin.left - margin.right).attr("height", height - margin.top - margin.bottom);
     svg.append("g").selectAll("line").data(y.ticks(4)).join("line").attr("class", "grid-line").attr("x1", margin.left).attr("x2", width - margin.right).attr("y1", (tick) => y(tick)).attr("y2", (tick) => y(tick));
-    const tickStep = view.chart.end_minute - view.chart.start_minute > 12 * 60 ? 2 * 60 : 60;
-    const tickStart = Math.ceil(view.chart.start_minute / tickStep) * tickStep;
-    svg.append("g").attr("class", "axis").attr("transform", `translate(0,${height - margin.bottom})`).call(d3.axisBottom(x).tickValues(d3.range(tickStart, view.chart.end_minute + 1, tickStep)).tickFormat(formatMinute).tickSize(0));
+    const tickStep = domain.end_minute - domain.start_minute > 12 * 60 ? 2 * 60 : 60;
+    const tickStart = Math.ceil(domain.start_minute / tickStep) * tickStep;
+    svg.append("g").attr("class", "axis").attr("transform", `translate(0,${height - margin.bottom})`).call(d3.axisBottom(x).tickValues(d3.range(tickStart, domain.end_minute + 1, tickStep)).tickFormat(formatMinute).tickSize(0));
     svg.append("g").attr("class", "axis").attr("transform", `translate(${margin.left},0)`).call(d3.axisLeft(y).ticks(4).tickSize(0));
     const plot = svg.append("g").attr("clip-path", `url(#${clipId})`);
-    return { svg, defs, plot, x, y, width, height, margin, view };
+    return { svg, defs, plot, x, y, width, height, margin, domain };
   }
 
   function drawSeriesArea(chart, points, valueKey, color, gradientKey) {
@@ -423,7 +451,7 @@
     const target = chart.svg.append("rect").attr("class", "chart-hit-target").attr("x", chart.margin.left).attr("y", chart.margin.top).attr("width", chart.width - chart.margin.left - chart.margin.right).attr("height", chart.height - chart.margin.top - chart.margin.bottom).attr("tabindex", 0);
     let focusedMinute = null;
     const show = (minute, clientX, clientY) => {
-      const bounded = Math.max(chart.view.chart.start_minute, Math.min(chart.view.chart.end_minute, Math.round(minute / 15) * 15));
+      const bounded = Math.max(chart.domain.start_minute, Math.min(chart.domain.end_minute, Math.round(minute / 15) * 15));
       focusedMinute = bounded;
       focus.attr("x1", chart.x(bounded)).attr("x2", chart.x(bounded)).style("display", null);
       tooltip.html(`<b>${formatMinute(bounded)}</b>${content(bounded)}`).style("left", `${clientX}px`).style("top", `${clientY}px`).classed("is-visible", true);
@@ -433,13 +461,13 @@
       const [pointerX] = d3.pointer(event);
       show(chart.x.invert(pointerX), event.clientX, event.clientY);
     }).on("focus", (event) => {
-      const minute = Math.round((chart.view.chart.start_minute + chart.view.chart.end_minute) / 30) * 15;
+      const minute = Math.round((chart.domain.start_minute + chart.domain.end_minute) / 30) * 15;
       const box = event.currentTarget.getBoundingClientRect();
       show(minute, box.left + box.width / 2, box.top + 12);
     }).on("keydown", (event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault();
-      const next = (focusedMinute ?? chart.view.chart.start_minute) + (event.key === "ArrowRight" ? 15 : -15);
+      const next = (focusedMinute ?? chart.domain.start_minute) + (event.key === "ArrowRight" ? 15 : -15);
       const box = event.currentTarget.getBoundingClientRect();
       show(next, box.left + ((chart.x(next) - chart.margin.left) / (chart.width - chart.margin.left - chart.margin.right)) * box.width, box.top + 12);
     });
@@ -577,6 +605,11 @@
     return new Intl.DateTimeFormat("ru-RU", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(date);
   }
 
+  function formatDateShort(value) {
+    const date = new Date(`${value}T12:00:00Z`);
+    return new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }).format(date).replace(/\s*г\.$/, "");
+  }
+
   function formatObservationTime(value) {
     return new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: TIME_ZONE }).format(new Date(value));
   }
@@ -602,6 +635,13 @@
     if (mod10 === 1 && mod100 !== 11) return "день";
     if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "дня";
     return "дней";
+  }
+
+  function analysisSampleNote(count) {
+    if (count === 0) return " · нет подходящих дней — линия отсутствует";
+    if (count === 1) return " · одно наблюдение, типичный профиль ещё ненадёжен";
+    if (count === 2) return " · малая выборка, медиана пока нестабильна";
+    return " в типичном профиле";
   }
 
   function mondayIndex(day) {
