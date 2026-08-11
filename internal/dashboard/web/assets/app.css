@@ -38,7 +38,7 @@ body {
   background-size: 28px 28px;
 }
 
-button { font: inherit; }
+button { font: inherit; touch-action: manipulation; }
 button:focus-visible { outline: 3px solid color-mix(in srgb, var(--focus) 55%, transparent); outline-offset: 2px; }
 h1, h2, p { margin-top: 0; }
 
@@ -85,8 +85,8 @@ h1, h2, p { margin-top: 0; }
 .header-reading { text-align: right; }
 .header-reading strong { font: 700 12px/1.2 "SFMono-Regular", Consolas, monospace; font-variant-numeric: tabular-nums; }
 
-.service-control-bar { display: flex; align-items: stretch; gap: 8px; margin-bottom: 10px; }
-.service-toggle-list { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: 6px; }
+.service-control-bar { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin-bottom: 10px; }
+.service-toggle-list { display: flex; min-width: 0; flex: 1 1 auto; flex-wrap: wrap; gap: 6px; }
 .service-toggle, .sum-toggle {
   min-height: 54px;
   border: 1px solid var(--line);
@@ -121,13 +121,16 @@ h1, h2, p { margin-top: 0; }
 .service-toggle b { color: var(--group); }
 .sum-toggle {
   display: grid;
-  grid-template-columns: auto auto;
-  min-width: 215px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  width: 190px;
+  min-width: 190px;
+  flex: 0 0 190px;
   gap: 2px 12px;
+  margin-left: auto;
   text-align: left;
 }
 .sum-toggle span { align-self: end; color: var(--text); font-size: 11px; font-weight: 700; }
-.sum-toggle strong { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.sum-toggle strong { grid-column: 2; grid-row: 1 / span 2; align-self: center; justify-self: end; min-width: 3ch; text-align: right; }
 .sum-toggle small { align-self: start; }
 .sum-toggle.is-active { border-color: var(--text); color: white; background: var(--text); }
 .sum-toggle.is-active span, .sum-toggle.is-active small { color: white; }
@@ -149,6 +152,7 @@ h1, h2, p { margin-top: 0; }
   background: var(--panel-subtle);
 }
 .analysis-group { display: grid; min-width: 0; gap: 7px; }
+.analysis-range-group { justify-self: end; }
 .cohort-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .cohort-chip {
   border: 1px solid var(--line);
@@ -321,8 +325,6 @@ h1, h2, p { margin-top: 0; }
 .no-data-state { min-height: 280px; display: grid; place-content: center; text-align: center; }
 
 @media (max-width: 1000px) {
-  .service-control-bar { display: grid; }
-  .sum-toggle { width: 100%; }
   .analysis-toolbar { grid-template-columns: 1fr 1fr; align-items: start; }
   .analysis-summary { grid-column: 1 / -1; border-top: 1px solid var(--line); border-left-width: 0; padding: 9px 0 0; }
   .lower-grid { grid-template-columns: 1fr; }
@@ -332,19 +334,27 @@ h1, h2, p { margin-top: 0; }
   .dashboard-shell { width: min(100% - 18px, 1480px); padding-top: 10px; }
   .app-header { align-items: flex-start; }
   .header-reading { display: none; }
-  .service-toggle-list { display: grid; grid-template-columns: 1fr; }
-  .service-toggle { width: 100%; }
   .analysis-toolbar { grid-template-columns: 1fr; }
+  .analysis-range-group { justify-self: stretch; }
   .analysis-summary { grid-column: auto; }
   .analysis-date-fields { align-items: stretch; flex-direction: column; }
   .analysis-date-fields label { display: grid; grid-template-columns: 24px 1fr; }
-  .analysis-date-fields input { width: 100%; }
+  .analysis-date-fields input { width: 100%; min-height: 44px; font-size: 16px; }
   .date-separator { display: none; }
+  .cohort-chip { min-width: 44px; min-height: 44px; }
   .panel-header { display: grid; }
   .chart-legend { justify-content: flex-start; }
   .calendar-key small { display: none; }
+  .month-navigation button { width: 44px; height: 44px; }
   .calendar-blank, .calendar-day { min-height: 54px; }
   .calendar-day { padding: 4px; }
   .calendar-sparkline svg { height: 29px; }
   .status-bar > span:last-child { display: none; }
+}
+
+@media (max-width: 620px) {
+  .service-control-bar { display: grid; }
+  .service-toggle-list { display: grid; grid-template-columns: 1fr; }
+  .service-toggle, .sum-toggle { width: 100%; }
+  .sum-toggle { margin-left: 0; }
 }

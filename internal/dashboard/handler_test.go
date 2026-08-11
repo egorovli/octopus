@@ -277,7 +277,7 @@ func TestDashboardHandlerServesSelfContainedShellAndHealth(t *testing.T) {
 	if !strings.Contains(body, "/assets/d3.min.js") || strings.Contains(body, "https://") || strings.Contains(body, "http://") {
 		t.Fatalf("shell does not use only embedded assets: %s", body)
 	}
-	if !strings.Contains(body, "/assets/app.css?v=0122f8bd2fb7") || !strings.Contains(body, "/assets/app.js?v=d3da78ab96c0") {
+	if !strings.Contains(body, "/assets/app.css?v=ee6b0713b369") || !strings.Contains(body, "/assets/app.js?v=d3da78ab96c0") {
 		t.Fatalf("shell does not cache-bust release assets: %s", body)
 	}
 	if !strings.Contains(response.Header().Get("Content-Security-Policy"), "default-src 'self'") {
