@@ -148,8 +148,8 @@ func TestDashboardDiscoversGroupsAndBuildsStrictSum(t *testing.T) {
 		t.Fatalf("sum selection/view = %+v/%+v", view.Selection, view.Sum)
 	}
 	sumPoint := aggregateAt(view.Sum.Aggregate, 8*60)
-	if sumPoint == nil || sumPoint.Median == nil || *sumPoint.Median != 100 {
-		t.Fatalf("sum aggregate = %+v, want median of daily sums 100", sumPoint)
+	if sumPoint == nil || sumPoint.Median == nil || *sumPoint.Median != 100 || sumPoint.P10 == nil || sumPoint.P25 == nil || sumPoint.P75 == nil || sumPoint.P90 == nil || sumPoint.ContributingDays != 4 {
+		t.Fatalf("sum aggregate = %+v, want median and percentile intervals across four daily sums", sumPoint)
 	}
 	basenPoint := aggregateAt(serviceGroupAt(view.ServiceGroups, "BASEN").Aggregate, 8*60)
 	saunaPoint := aggregateAt(serviceGroupAt(view.ServiceGroups, "SAUNA").Aggregate, 8*60)
@@ -193,7 +193,7 @@ func TestDashboardAnalysisRangeIsInclusiveAndIndependentFromSelectedDate(t *test
 
 	twoDays := fixture.getView("/api/v1/dashboard?month=2026-08&selected-date=2026-08-11&cohort=weekday&analysis-start=2026-08-10&analysis-end=2026-08-11")
 	twoDayPoint := aggregateAt(serviceGroupAt(twoDays.ServiceGroups, "BASEN").Aggregate, 8*60)
-	if twoDayPoint == nil || twoDayPoint.Median == nil || *twoDayPoint.Median != 15 || twoDayPoint.ContributingDays != 2 {
+	if twoDayPoint == nil || twoDayPoint.Median == nil || *twoDayPoint.Median != 15 || twoDayPoint.ContributingDays != 2 || twoDayPoint.P10 != nil || twoDayPoint.P25 != nil || twoDayPoint.P75 != nil || twoDayPoint.P90 != nil {
 		t.Fatalf("two-day inclusive aggregate = %+v", twoDayPoint)
 	}
 	if !reflect.DeepEqual(oneDay.SelectedDay, twoDays.SelectedDay) || oneDay.ObservationChart != twoDays.ObservationChart {
@@ -277,7 +277,7 @@ func TestDashboardHandlerServesSelfContainedShellAndHealth(t *testing.T) {
 	if !strings.Contains(body, "/assets/d3.min.js") || strings.Contains(body, "https://") || strings.Contains(body, "http://") {
 		t.Fatalf("shell does not use only embedded assets: %s", body)
 	}
-	if !strings.Contains(body, "/assets/app.css?v=ee6b0713b369") || !strings.Contains(body, "/assets/app.js?v=d3da78ab96c0") {
+	if !strings.Contains(body, "/assets/app.css?v=bf4c2ca2b217") || !strings.Contains(body, "/assets/app.js?v=35023a7b1ae2") {
 		t.Fatalf("shell does not cache-bust release assets: %s", body)
 	}
 	if !strings.Contains(response.Header().Get("Content-Security-Policy"), "default-src 'self'") {

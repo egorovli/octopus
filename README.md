@@ -101,6 +101,7 @@ The browser receives a server-computed view model rather than raw SQLite rows. T
 - converts UTC observations into `Europe/Warsaw` local days;
 - computes the typical profile over an inclusive analysis range independent of the selected observation day, defaulting to the latest 56 calendar days and clamping to shorter available history;
 - reduces each contributing day into 15-minute medians before calculating the cross-day median and 50%/80% percentile intervals;
+- renders the 80% interval as a subtle outer corridor and the 50% interval as a stronger inner corridor behind each visible median only when at least three days contribute;
 - keeps legitimate zeroes while preserving missing groups, source errors, and collection gaps as unavailable data;
 - reports the number of contributing days for every aggregate bucket;
 - marks a past day complete only when distinct poll slots cover at least 90% of its 23-, 24-, or 25-hour local day;

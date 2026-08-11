@@ -214,7 +214,7 @@
   function renderDataPanels(view, active) {
     return `
       <section class="panel overview-panel">
-        ${panelHeader(`TYPICAL PROFILE / MEDIAN / ${cohortLabel(view.selection.cohort)}`, "Типичная загрузка", renderLegend(view, active))}
+        ${panelHeader(`TYPICAL PROFILE / MEDIAN + 50%/80% / ${cohortLabel(view.selection.cohort)}`, "Типичная загрузка", renderLegend(view, active))}
         ${renderAnalysisControls(view)}
         ${active.length ? `<div id="overview-chart" class="chart chart-large"></div>` : renderNoGroups()}
       </section>
@@ -393,7 +393,10 @@
 
   function drawOverview(view, active) {
     const chart = createChart("#overview-chart", view.overview_chart, 330, 1120, "overview");
-    active.forEach((group) => drawSeriesArea(chart, group.aggregate, "median", groupMeta(group.id).color, `overview-${group.id}`));
+    active.forEach((group) => drawSeriesInterval(chart, group.aggregate, "p10", "p90", groupMeta(group.id).color, false, "is-outer"));
+    if (view.selection.show_sum && view.sum) drawSeriesInterval(chart, view.sum.aggregate, "p10", "p90", "#18212a", true, "is-outer");
+    active.forEach((group) => drawSeriesInterval(chart, group.aggregate, "p25", "p75", groupMeta(group.id).color, false, "is-inner"));
+    if (view.selection.show_sum && view.sum) drawSeriesInterval(chart, view.sum.aggregate, "p25", "p75", "#18212a", true, "is-inner");
     active.forEach((group) => drawSeriesLine(chart, group.aggregate, "median", groupMeta(group.id).color, false));
     if (view.selection.show_sum && view.sum) drawSeriesLine(chart, view.sum.aggregate, "median", "#18212a", true);
     wireChartTooltip(chart, (minute) => overviewTooltip(view, active, minute));
@@ -437,6 +440,21 @@
     splitSegments(points).forEach((segment) => chart.plot.append("path").datum(segment).attr("class", "chart-area").attr("d", area).attr("fill", `url(#${gradientId})`));
   }
 
+  function drawSeriesInterval(chart, points, lowerKey, upperKey, color, sum, intervalClass) {
+    if (!points.some((point) => point[lowerKey] != null && point[upperKey] != null)) return;
+    const area = d3.area()
+      .defined((point) => point[lowerKey] != null && point[upperKey] != null)
+      .x((point) => chart.x(pointMinute(point)))
+      .y0((point) => chart.y(point[lowerKey]))
+      .y1((point) => chart.y(point[upperKey]))
+      .curve(d3.curveMonotoneX);
+    chart.plot.append("path")
+      .datum(points)
+      .attr("class", `chart-interval ${intervalClass}${sum ? " is-sum" : ""}`)
+      .attr("d", area)
+      .attr("fill", color);
+  }
+
   function drawSeriesLine(chart, points, valueKey, color, sum) {
     const line = d3.line().defined((point) => point[valueKey] != null).x((point) => chart.x(pointMinute(point))).y((point) => chart.y(point[valueKey])).curve(d3.curveMonotoneX);
     splitSegments(points).forEach((segment) => {
@@ -476,15 +494,19 @@
   function overviewTooltip(view, active, minute) {
     const lines = active.map((group) => {
       const point = nearestPoint(group.aggregate, minute);
-      if (!point || point.median == null) return tooltipLine(group.id, "—");
-      const intervals = point.p25 == null ? "" : ` · 50% ${round(point.p25)}–${round(point.p75)} · 80% ${round(point.p10)}–${round(point.p90)}`;
-      return tooltipLine(group.id, `${round(point.median)}${intervals} · n=${point.contributing_days}`);
+      return tooltipLine(group.id, aggregateTooltipValue(point));
     });
     if (view.selection.show_sum && view.sum) {
       const point = nearestPoint(view.sum.aggregate, minute);
-      lines.push(`<span class="sum-tooltip"><i></i>Σ: <strong>${point?.median == null ? "—" : `${round(point.median)} · n=${point.contributing_days}`}</strong></span>`);
+      lines.push(`<span class="sum-tooltip"><i></i>Σ: <strong>${aggregateTooltipValue(point)}</strong></span>`);
     }
     return lines.join("");
+  }
+
+  function aggregateTooltipValue(point) {
+    if (!point || point.median == null) return "—";
+    const intervals = point.p25 == null ? "" : ` · 50% ${round(point.p25)}–${round(point.p75)} · 80% ${round(point.p10)}–${round(point.p90)}`;
+    return `${round(point.median)}${intervals} · n=${point.contributing_days}`;
   }
 
   function selectedTooltip(view, active, minute) {
